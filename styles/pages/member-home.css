@@ -2293,6 +2293,8 @@ body[data-page="app-ticket-usage"] .member-ticket-detail-screen {
 }
 
 .member-ticket-expiry-controls {
+  display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
@@ -2393,6 +2395,11 @@ body[data-page="app-ticket-usage"] .member-ticket-detail-screen {
 
 .ticket-detail-facts dt { color: #999999; }
 .ticket-detail-facts dd { margin: 0; }
+
+.ticket-detail-settings {
+  align-items: center;
+  margin: var(--space-5) 0 0;
+}
 
 .ticket-detail-usage {
   margin-top: 48px;

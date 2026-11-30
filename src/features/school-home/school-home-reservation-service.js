@@ -43,17 +43,46 @@ export function reconcileReservationRegistrationSelection(draft, member, reserva
   const tickets = getAvailableReservationTickets(pet, reservations, draft.memberId);
   const selectedTicket = tickets.find((ticket) => ticket.id === draft.ticketId)
     || getDefaultReservationTicket(pet, reservations, draft.memberId, draft.petId);
-  const reservedDates = new Set(reservations.filter((reservation) => {
-    return reservation.memberId === draft.memberId && reservation.petId === draft.petId && reservation.status !== "취소";
-  }).map((reservation) => reservation.date));
+  const existingByDate = getRegistrationReservationsByDate(draft, reservations);
   const closedDates = new Set(capacityClosedDates);
-  const selectedDates = draft.selectedDates.filter((date) => !reservedDates.has(date) && !closedDates.has(date)).sort();
+  const dates = draft.selectedDates.filter((date) => {
+    const existing = existingByDate.get(date);
+    return existing ? existing.isOverbooked && selectedTicket : !closedDates.has(date);
+  }).sort();
+  const selectedDates = selectedTicket && tickets.length > 1
+    ? dates.slice(0, getTicketReservableCount(selectedTicket))
+    : dates;
+  const plan = getReservationRegistrationPlan(selectedDates, existingByDate, selectedTicket);
   return {
     ticketId: selectedTicket?.id || "",
-    selectedDates: selectedTicket && tickets.length > 1
-      ? selectedDates.slice(0, getTicketReservableCount(selectedTicket))
-      : selectedDates,
+    selectedDates: plan.dates,
   };
+}
+
+export function getRegistrationReservationsByDate({ memberId, petId }, reservations = []) {
+  return new Map(reservations
+    .filter((reservation) => reservation.memberId === memberId && reservation.petId === petId && reservation.status !== "취소")
+    .map((reservation) => [reservation.date, reservation]));
+}
+
+export function getReservationRegistrationPlan(selectedDates, existingByDate, selectedTicket) {
+  const dates = [];
+  const ticketDates = new Set();
+  let newOverbookedCount = 0;
+  let linkedOverbookedCount = 0;
+  const capacity = selectedTicket ? getTicketReservableCount(selectedTicket) : 0;
+  for (const date of [...new Set(selectedDates)].sort()) {
+    const existing = existingByDate.get(date);
+    if (existing && (!existing.isOverbooked || ticketDates.size >= capacity)) continue;
+    dates.push(date);
+    if (ticketDates.size < capacity) {
+      ticketDates.add(date);
+      if (existing) linkedOverbookedCount += 1;
+    } else {
+      newOverbookedCount += 1;
+    }
+  }
+  return { dates, ticketDates, newOverbookedCount, linkedOverbookedCount };
 }
 
 export function shouldRequireTicketChange({ selectedDateCount = 0, selectedTicket, availableTickets = [] } = {}) {
@@ -61,17 +90,23 @@ export function shouldRequireTicketChange({ selectedDateCount = 0, selectedTicke
   return availableTickets.length > 1 && selectedDateCount >= ticketCapacity;
 }
 
-export function getRegistrationValidation({ member, pet, ticketSelected = true, selectedDates, reservations, capacityClosedDates = [], allowOverLimit = false }) {
+export function getRegistrationValidation({
+  member, pet, ticketSelected = true, selectedDates, reservations, capacityClosedDates = [],
+  allowOverLimit = false, allowOverbookedLinks = false,
+}) {
   const dates = selectedDates || [];
   if (!member || !pet) return { isValid: false, message: "회원을 선택해 주세요." };
   if (!ticketSelected) return { isValid: false, message: "이용권을 선택해 주세요." };
   if (!dates.length) return { isValid: false, message: "예약 날짜를 선택해 주세요." };
 
-  const existingDates = new Set((reservations || [])
-    .filter((reservation) => reservation.status !== "취소" && reservation.memberId === member.id && reservation.petId === pet.id)
-    .map((reservation) => reservation.date));
-  if (dates.some((date) => existingDates.has(date))) return { isValid: false, message: "이미 예약된 날짜가 있습니다." };
-  if (dates.some((date) => capacityClosedDates.includes(date))) return { isValid: false, message: "마감된 날짜가 있습니다." };
+  const existingByDate = getRegistrationReservationsByDate({ memberId: member.id, petId: pet.id }, reservations);
+  const canLink = (date) => allowOverbookedLinks && existingByDate.get(date)?.isOverbooked;
+  if (dates.some((date) => existingByDate.has(date) && !canLink(date))) {
+    return { isValid: false, message: "이미 예약된 날짜가 있습니다." };
+  }
+  if (dates.some((date) => capacityClosedDates.includes(date) && !canLink(date))) {
+    return { isValid: false, message: "마감된 날짜가 있습니다." };
+  }
 
   const total = getPetReservableCount(pet, reservations, member.id);
   if (dates.length > total && !allowOverLimit) return { isValid: false, message: "예약 가능한 횟수를 초과했습니다." };

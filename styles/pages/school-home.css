@@ -325,6 +325,12 @@
   width: 32px;
   height: 32px;
   transform: translateY(-50%);
+  background: var(--registration-check-color, var(--color-primary));
+  mask: url("../../assets/iconCheckCircle.svg") center / contain no-repeat;
+}
+
+.school-registration-date[data-state="overbooked"] {
+  --registration-check-color: var(--color-warning);
 }
 
 .school-registration-date-holiday {
@@ -433,12 +439,6 @@
 }
 
 .school-app-registration-over-limit-submit-button {
-  border-color: var(--color-warning);
-  background: var(--color-warning);
-}
-
-.school-registration-over-limit-submit-button,
-.school-registration-over-limit-submit-button:disabled {
   border-color: var(--color-warning);
   background: var(--color-warning);
 }
@@ -1688,7 +1688,7 @@
     aspect-ratio: 1;
     margin: auto;
     border-radius: 50%;
-    background: var(--color-primary);
+    background: var(--registration-check-color, var(--color-primary));
   }
 
   .school-app-reservation-register-body .school-registration-date.is-checked .school-registration-date-number {

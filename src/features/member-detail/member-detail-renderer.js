@@ -1259,11 +1259,7 @@ function createWebTicketHistorySection(memberDetailState, member) {
       className: `member-ticket-count-cell${getRawTicketReservableCount(ticket) < 0 ? " is-error" : ""}`,
     });
     count.append(createElement("strong", { textContent: formatTicketReservableCount(ticket) }));
-    const expiry = createElement("span", { textContent: ticketDateFacts.expiresAt });
-    if (ticketStatus !== "사용 전" && ticketStatus !== "지급 취소") {
-      addWebTicketHistoryControls(memberDetailState, section, ticket, count, expiry);
-    }
-    table.append(count, expiry);
+    table.append(count, createElement("span", { textContent: ticketDateFacts.expiresAt }));
     table.append(createElement("span", { textContent: ticket.amount ? `${Number(ticket.amount).toLocaleString("ko-KR")}원` : "-" }));
     const historyButton = createElement("button", {
       className: "button button--icon member-ticket-history-arrow",
@@ -1304,6 +1300,7 @@ function addWebTicketHistoryControls(state, section, ticket, countCell, expiryCe
     state.reservations = result.reservations;
     state.selectedMember = result.members.find((member) => member.id === memberId);
     state.selectedPet = state.selectedMember.pets.find((pet) => pet.id === petId);
+    state.selectedTicketHistory = state.selectedPet.ticketHistories.find((item) => item.id === ticket.id);
     state.toastMessage = "저장되었습니다.";
     rerender(state);
     return true;
@@ -1322,8 +1319,8 @@ function addWebTicketHistoryControls(state, section, ticket, countCell, expiryCe
   for (const [button, delta] of [[minus, -1], [plus, 1]]) {
     button.addEventListener("click", () => {
       if (button.disabled || !save({ reservableCount: initial.reservableCount + delta })) return;
-      const rowCount = document.querySelector(`[data-action="${button.dataset.action}"][data-entity-id="${CSS.escape(ticket.id)}"]`);
-      (rowCount?.disabled ? rowCount.parentElement.querySelector("button:not(:disabled)") : rowCount)?.focus();
+      const control = document.querySelector(`[data-area="ticketDetailModal"] [data-action="${button.dataset.action}"]`);
+      (control?.disabled ? control.parentElement.querySelector("button:not(:disabled)") : control)?.focus();
     });
   }
   countCell.prepend(minus);
@@ -1345,12 +1342,16 @@ function addWebTicketHistoryControls(state, section, ticket, countCell, expiryCe
     }));
     const dialog = createTicketExpiryCalendarDialog({
       selectedDate, minDate: startDate, trigger: calendarButton,
-      onSelect: (expiresAt, errorContainer) => save({ expiresAt }, errorContainer),
+      onSelect: (expiresAt, errorContainer) => {
+        if (!save({ expiresAt }, errorContainer)) return false;
+        document.querySelector('[data-area="ticketDetailModal"] [data-action="openWebTicketExpiryCalendar"]')?.focus();
+        return true;
+      },
     });
     document.body.append(dialog);
   });
   expiryCell.classList.add("member-ticket-expiry-controls");
-  expiryCell.prepend(calendarButton);
+  expiryCell.append(calendarButton);
 }
 
 function showTicketOperationError(container) {
@@ -1384,10 +1385,27 @@ function createTicketDetailModal(memberDetailState) {
   const ticketDateFacts = getTicketDateFacts(memberDetailState, ticket);
   summary.append(summaryText, createElement("span", { className: `ticket-detail-status status-${getTicketStatusTone(ticketStatus)}`, textContent: getTicketStatusLabel(ticketStatus) }));
   const facts = createElement("dl", { className: "ticket-detail-facts" });
-  [["지급일", ticketDateFacts.issuedAt], ["개시일", ticketDateFacts.startedAt], ["만료일", formatTicketDate(ticket.expiresAt)], ["예약 가능 날짜", `개시일 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`]].forEach(([label, value]) => {
+  [["지급일", ticketDateFacts.issuedAt], ["개시일", ticketDateFacts.startedAt], ["예약 가능 날짜", `개시일 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`]].forEach(([label, value]) => {
     facts.append(createElement("dt", { textContent: label }), createElement("dd", { textContent: value }));
   });
   summary.append(facts); info.append(summary); modal.append(info);
+  const settings = createElement("dl", { className: "ticket-detail-facts ticket-detail-settings" });
+  const countCell = createElement("span", {
+    className: "member-ticket-count-cell ticket-detail-reservable-count",
+    childNodes: [createElement("strong", { textContent: formatTicketReservableCount(ticket) })],
+    dataset: { state: getRawTicketReservableCount(ticket) <= 2 ? "warning" : "normal" },
+  });
+  const expiryCell = createElement("span", { textContent: ticketDateFacts.expiresAt });
+  settings.append(
+    createElement("dt", { textContent: "예약 가능 횟수" }),
+    createElement("dd", { childNodes: [countCell] }),
+    createElement("dt", { textContent: "만료일" }),
+    createElement("dd", { childNodes: [expiryCell] }),
+  );
+  if (ticketStatus !== "사용 전" && ticketStatus !== "지급 취소") {
+    addWebTicketHistoryControls(memberDetailState, modal, ticket, countCell, expiryCell);
+  }
+  modal.append(settings);
   if (ticketStatus === "지급 취소") {
     overlay.append(modal);
     return overlay;
@@ -1405,12 +1423,9 @@ function createTicketDetailModal(memberDetailState) {
     usageRound: getTicketUsageRound(reservation, ticket, memberDetailState.reservations, { includeTotal: false }),
   }));
   const usageItems = usageHistory.length ? usageHistory : ticket.usageHistory || [];
-  const usageSummary = createElement("p");
-  usageSummary.append(createElement("span", {
-    className: "ticket-detail-reservable-count",
-    textContent: `예약 가능 ${formatTicketReservableCount(ticket)}`,
-    dataset: { state: getRawTicketReservableCount(ticket) <= 2 ? "warning" : "normal" },
-  }), ` · 예약 ${usageItems.filter((item) => item.status === "예약").length}회 · 이용 완료 ${getTicketReservedCount(ticket)}회 · 취소 ${usageItems.filter((item) => item.status === "취소").length}회`);
+  const usageSummary = createElement("p", {
+    textContent: `예약 ${usageItems.filter((item) => item.status === "예약").length}회 · 이용 완료 ${getTicketReservedCount(ticket)}회 · 취소 ${usageItems.filter((item) => item.status === "취소").length}회`,
+  });
   usageHeader.append(usageSummary);
   usage.append(usageHeader);
   const usageTable = createElement("div", { className: "ticket-detail-usage-table" });
