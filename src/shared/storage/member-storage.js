@@ -2,6 +2,7 @@ import { readJsonStorage, writeJsonStorage } from "./storage-utils.js";
 import {
   getSchoolHomeReservationMembers,
   getSchoolHomeReservations,
+  replaceSchoolHomeReservations,
   saveSchoolHomeReservation,
 } from "./school-home-storage.js";
 import {
@@ -301,7 +302,10 @@ export function updateTicketHistoryCounters({ memberId, petId, ticketHistoryId, 
   };
 }
 
-export function updateTicketHistory({ memberId, petId, ticketHistoryId, reservableCount, expiresAt } = {}) {
+export function updateTicketHistory({ memberId, petId, ticketHistoryId, reservableCount, expiresAt } = {}, {
+  allowOverbooking = false,
+  expectedValues,
+} = {}) {
   if (!memberId || !petId || !ticketHistoryId) return { members: getStoredMembers(), didUpdate: false };
 
   const currentMembers = getStoredMembers();
@@ -309,12 +313,16 @@ export function updateTicketHistory({ memberId, petId, ticketHistoryId, reservab
   const currentTicket = currentPet?.ticketHistories?.find((ticket) => ticket.id === ticketHistoryId);
   const reservations = getSchoolHomeReservations();
   const count = Number(reservableCount);
-  const hasOverbooking = reservations.some((reservation) => reservation.memberId === memberId
+  const hasOverbooking = !allowOverbooking && reservations.some((reservation) => reservation.memberId === memberId
     && reservation.petId === petId && reservation.isOverbooked && reservation.status !== "취소");
   const expiryChanged = expiresAt !== undefined && expiresAt !== (currentTicket?.expiresAt || "");
   const expiryDateKey = getDateKey(expiresAt);
   const startDateKey = getDateKey(currentTicket?.startedAt);
-  if (!currentTicket || !Number.isInteger(count) || count < 0 || count > MAX_TICKET_RESERVABLE_COUNT || hasOverbooking
+  const hasChanged = expectedValues && (expectedValues.reservableCount !== currentTicket?.reservableCount
+    || expectedValues.expiresAt !== (currentTicket?.expiresAt || ""));
+  if (!currentTicket || currentTicket.status === "사용 전" || currentTicket.status === "지급 취소"
+    || !Number.isInteger(count) || count < 0 || count > MAX_TICKET_RESERVABLE_COUNT || hasOverbooking
+    || hasChanged
     || (expiryChanged && (!expiryDateKey || !startDateKey || currentTicket.unlimitedValidity || expiryDateKey < startDateKey))) {
     return { members: currentMembers, didUpdate: false, conflict: true };
   }
@@ -339,7 +347,7 @@ export function updateTicketHistory({ memberId, petId, ticketHistoryId, reservab
               usageTotalCount: nextTotalCount,
               totalCount: nextTotalCount,
               quantity: nextTotalCount,
-              expiresAt: expiresAt || "",
+              expiresAt: expiresAt ?? ticket.expiresAt ?? "",
               depletedAt: nextReservableCount > 0 ? "" : ticket.depletedAt || new Date().toISOString(),
             };
           }),
@@ -348,16 +356,47 @@ export function updateTicketHistory({ memberId, petId, ticketHistoryId, reservab
     };
   });
 
+  if (!didUpdate) return { didUpdate, members: currentMembers };
+  if (!allowOverbooking) return { didUpdate, members: saveStoredMembers(nextMembers) };
+  return saveTicketHistoryWithReassignment({ currentMembers, nextMembers, reservations, memberId, petId });
+}
+
+function saveTicketHistoryWithReassignment({ currentMembers, nextMembers, reservations, memberId, petId }) {
+  const petReservations = reservations.filter((reservation) => reservation.memberId === memberId && reservation.petId === petId);
+  const processedIds = readJsonStorage(SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY, []);
+  const { members, reassignedReservations, processedIds: nextProcessedIds } = reconcileOverbookedReservations(
+    nextMembers, petReservations, processedIds
+  );
+  if (!reassignedReservations.length) return { didUpdate: true, members: saveStoredMembers(nextMembers), reservations };
+
+  const byId = new Map(reassignedReservations.map((reservation) => [reservation.id, reservation]));
+  replaceSchoolHomeReservations(reassignedReservations);
+  let savedMembers;
+  try {
+    savedMembers = saveStoredMembers(members);
+    if (nextProcessedIds.length !== processedIds.length) {
+      writeJsonStorage(SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY, nextProcessedIds);
+    }
+  } catch (error) {
+    replaceSchoolHomeReservations(petReservations.filter((reservation) => byId.has(reservation.id)));
+    if (savedMembers) saveStoredMembers(currentMembers);
+    throw error;
+  }
   return {
-    didUpdate,
-    members: didUpdate ? saveStoredMembers(nextMembers) : currentMembers,
+    didUpdate: true,
+    members: savedMembers,
+    reservations: reservations.map((reservation) => byId.get(reservation.id) || reservation),
   };
 }
 
-export function removeTicketHistory({ memberId, petId, ticketHistoryId } = {}) {
-  if (!memberId || !petId || !ticketHistoryId) return { members: getStoredMembers(), didUpdate: false };
+export function removeTicketHistory({
+  memberId, petId, ticketHistoryId, ticketHistoryIds = [ticketHistoryId],
+  attendanceByTicket = new Map(), currentMembers = getStoredMembers(),
+} = {}) {
+  const ids = new Set(ticketHistoryIds.filter(Boolean));
+  if (!memberId || !petId || !ids.size) return { members: currentMembers, didUpdate: false };
 
-  const currentMembers = getStoredMembers();
+  const cancelledAt = new Date().toISOString();
   let didUpdate = false;
   const nextMembers = currentMembers.map((member) => {
     if (member.id !== memberId) return member;
@@ -365,15 +404,23 @@ export function removeTicketHistory({ memberId, petId, ticketHistoryId } = {}) {
       ...member,
       pets: (member.pets || []).map((pet) => {
         if (pet.id !== petId) return pet;
-        const cancelledTicket = (pet.ticketHistories || []).find((ticket) => ticket.id === ticketHistoryId);
-        if (!cancelledTicket) return pet;
+        const cancelledTickets = (pet.ticketHistories || []).filter((ticket) => ids.has(ticket.id));
+        if (cancelledTickets.length !== ids.size) return pet;
         didUpdate = true;
         return {
           ...pet,
-          ticketHistories: pet.ticketHistories.filter((ticket) => ticket.id !== ticketHistoryId),
+          ticketHistories: pet.ticketHistories.filter((ticket) => !ids.has(ticket.id)).map((ticket) => {
+            const count = attendanceByTicket.get(ticket.id) || 0;
+            if (!count) return ticket;
+            return {
+              ...ticket,
+              reservedCount: (Number(ticket.reservedCount) || 0) + count,
+              remainingCount: Math.max((Number(ticket.remainingCount) || 0) - count, 0),
+            };
+          }),
           cancelledTicketHistories: [
             ...(pet.cancelledTicketHistories || []),
-            { ...cancelledTicket, status: "지급 취소", cancelledAt: new Date().toISOString() },
+            ...cancelledTickets.map((ticket) => ({ ...ticket, usageHistory: [], status: "지급 취소", cancelledAt })),
           ],
         };
       }),
@@ -580,7 +627,7 @@ function normalizeStoredMembers(storedMembers) {
   return groupedMembers;
 }
 
-function syncTicketStatuses(members, reservations) {
+export function syncTicketStatuses(members, reservations) {
   return members.map((member) => ({
     ...member,
     pets: (member.pets || []).map((pet) => ({
@@ -591,17 +638,24 @@ function syncTicketStatuses(members, reservations) {
           petId: pet.id,
           ticketHistories: pet.ticketHistories || [],
         };
-        const reservationCount = reservations.filter((reservation) => reservation.memberId === member.id
+        const ticketReservations = reservations.filter((reservation) => reservation.memberId === member.id
           && reservation.petId === pet.id && reservation.status !== "취소" && !reservation.isOverbooked
           && (reservation.ticketHistoryId === ticket.id || (!reservation.ticketHistoryId
-            && reservation.ticketId && reservation.ticketId === (ticket.ticketId || ticket.id)))).length;
+            && reservation.ticketId && reservation.ticketId === (ticket.ticketId || ticket.id))));
         const totalCount = Number(ticket.usageTotalCount ?? ticket.totalCount ?? ticket.quantity) || 0;
-        const reservableCount = Math.max(totalCount - reservationCount, 0);
+        const reservableCount = Math.max(totalCount - ticketReservations.length, 0);
         const startDate = getTicketStartDate(ticket, reservations, context);
         const startedAt = ticket.startedAt || getDateKey(startDate);
+        let depletedAt = "";
+        if (reservableCount === 0) {
+          const latestBookingTime = ticketReservations.reduce((latest, reservation) => {
+            const time = Date.parse(reservation.createdAt || reservation.reservedAt || "");
+            return Number.isFinite(time) ? Math.max(latest, time) : latest;
+          }, -Infinity);
+          depletedAt = ticket.depletedAt || new Date(Number.isFinite(latestBookingTime) ? latestBookingTime : Date.now()).toISOString();
+        }
         const nextTicket = {
-          ...ticket, startedAt, reservableCount,
-          depletedAt: reservableCount > 0 ? "" : ticket.depletedAt || new Date().toISOString(),
+          ...ticket, startedAt, reservableCount, depletedAt,
         };
         nextTicket.expiresAt = ticket.expiresAt || getDateKey(getTicketExpiryDate(nextTicket, reservations, context));
         return { ...nextTicket, status: getTicketStatus(nextTicket, reservations, context) };

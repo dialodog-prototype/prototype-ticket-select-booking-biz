@@ -1,64 +1,137 @@
-import {
-  clearSchoolHomeReservationTicketHistory,
-  getSchoolHomeReservations,
-  updateSchoolHomeReservationTicketHistory,
-} from "../storage/school-home-storage.js";
+import { getSchoolHomeReservations, replaceSchoolHomeReservations } from "../storage/school-home-storage.js";
 import {
   getStoredMembers,
   isSchoolTicketAttendanceProcessed,
+  MEMBER_LIST_STORAGE_KEY,
   removeTicketHistory,
-  updateTicketHistoryCounters,
+  SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY,
 } from "../storage/member-storage.js";
+import { readJsonStorage, writeJsonStorage } from "../storage/storage-utils.js";
 import { getTicketStatus } from "./ticket-status-service.js";
 import { compareTicketsByExpiry } from "./school-reservation-ticket-service.js";
 
-export function cancelTicketIssue({ memberId, petId, ticketHistoryId, today = new Date(), excludedTicketHistoryIds = [] } = {}) {
-  const reassignmentResult = reassignDisconnectedReservations({ memberId, petId, ticketHistoryId, today, excludedTicketHistoryIds });
-  const ticketResult = removeTicketHistory({ memberId, petId, ticketHistoryId });
-  return {
-    members: ticketResult.members,
-    reservations: getSchoolHomeReservations(),
-    reassignedReservationIds: reassignmentResult.reassignedReservationIds,
-    unassignedReservationIds: reassignmentResult.unassignedReservationIds,
-  };
+export function cancelTicketIssue({ memberId, petId, ticketHistoryId, today } = {}) {
+  return cancelTicketIssues({ memberId, petId, ticketHistoryIds: [ticketHistoryId], today });
 }
 
 export function cancelTicketIssues({ memberId, petId, ticketHistoryIds = [], today = new Date() } = {}) {
   const ids = [...new Set(ticketHistoryIds)].filter(Boolean);
-  let members = getStoredMembers();
-  const reassignedReservationIds = [];
-  const unassignedReservationIds = [];
-  ids.forEach((ticketHistoryId) => {
-    const result = cancelTicketIssue({
-      memberId, petId, ticketHistoryId, today, excludedTicketHistoryIds: ids,
-    });
-    members = result.members;
-    reassignedReservationIds.push(...result.reassignedReservationIds);
-    unassignedReservationIds.push(...result.unassignedReservationIds);
-  });
-  return { members, reservations: getSchoolHomeReservations(), reassignedReservationIds, unassignedReservationIds };
+  if (!memberId || !petId || !ids.length) return { ok: false };
+  const pendingKey = `schoolTicketIssueCancellation:${encodeURIComponent(memberId)}:${encodeURIComponent(petId)}`;
+  const findPet = (members) => members.find((member) => member.id === memberId)?.pets?.find((item) => item.id === petId);
+  let reservations = getSchoolHomeReservations();
+  const pending = readJsonStorage(pendingKey, null);
+  if (pending) {
+    const savedMembers = readJsonStorage(MEMBER_LIST_STORAGE_KEY, []);
+    const archived = findPet(savedMembers)?.cancelledTicketHistories || [];
+    if (!pending.ticketHistoryIds.every((id) => archived.some((ticket) => ticket.id === id))) {
+      restoreCancellationWrites(pending, reservations);
+      reservations = getSchoolHomeReservations();
+    }
+    clearPendingCancellation(pendingKey);
+  }
+  const members = getStoredMembers();
+  const pet = findPet(members);
+  const ticketHistories = pet?.ticketHistories || [];
+  const archivedIds = new Set((pet?.cancelledTicketHistories || []).map((ticket) => ticket.id));
+  const activeIds = ids.filter((id) => !archivedIds.has(id));
+  const targets = new Map(ticketHistories.filter((ticket) => activeIds.includes(ticket.id)).map((ticket) => [ticket.id, ticket]));
+  const context = { memberId, petId, ticketHistories };
+  const eligible = [...targets.values()].every((ticket) => isCancellableTicket(ticket, reservations, context));
+  if (targets.size !== activeIds.length || !eligible) return { ok: false };
+  if (!targets.size) return { ok: true, members, reservations, reassignedReservationIds: [], unassignedReservationIds: [] };
+
+  const { updates, attendanceByTicket, attendedReservationIds, reassignedReservationIds, unassignedReservationIds } =
+    reassignDisconnectedReservations({ ...context, reservations, targets, today });
+  const processedIds = readJsonStorage(SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY, []);
+  const addedAttendanceIds = attendedReservationIds.filter((id) => !processedIds.includes(id));
+  const changes = {
+    ticketHistoryIds: activeIds,
+    addedAttendanceIds,
+    links: reservations.filter((reservation) => updates.has(reservation.id)).map((reservation) => ({
+      id: reservation.id,
+      before: getTicketLink(reservation),
+      after: getTicketLink(updates.get(reservation.id)),
+    })),
+  };
+  if (updates.size) writeJsonStorage(pendingKey, changes);
+  let result;
+  try {
+    if (updates.size) replaceSchoolHomeReservations([...updates.values()]);
+    if (addedAttendanceIds.length) {
+      writeJsonStorage(SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY, [...processedIds, ...addedAttendanceIds]);
+    }
+    result = removeTicketHistory({ memberId, petId, ticketHistoryIds: activeIds, attendanceByTicket, currentMembers: members });
+    if (!result.didUpdate && updates.size) restoreCancellationWrites(changes, getSchoolHomeReservations());
+  } catch (error) {
+    if (updates.size) {
+      try {
+        restoreCancellationWrites(changes, getSchoolHomeReservations());
+        clearPendingCancellation(pendingKey);
+      } catch (restoreError) {
+        if (!restoreError.isPrototypeOperationError) throw restoreError;
+      }
+    }
+    throw error;
+  }
+  if (updates.size) clearPendingCancellation(pendingKey);
+  if (!result.didUpdate) return { ok: false };
+  return {
+    ok: true,
+    members: result.members,
+    reservations: reservations.map((reservation) => updates.get(reservation.id) || reservation),
+    reassignedReservationIds,
+    unassignedReservationIds,
+  };
 }
 
-function reassignDisconnectedReservations({ memberId, petId, ticketHistoryId, today, excludedTicketHistoryIds = [] }) {
+function getTicketLink(reservation) {
+  return {
+    ticketHistoryId: reservation.ticketHistoryId,
+    ticketId: reservation.ticketId,
+    ticketName: reservation.ticketName,
+    isOverbooked: reservation.isOverbooked,
+    remainingCountAlreadyDeducted: reservation.remainingCountAlreadyDeducted,
+  };
+}
+
+function restoreCancellationWrites({ links, addedAttendanceIds }, reservations) {
+  const byId = new Map(links.map((link) => [link.id, link]));
+  const restored = reservations.flatMap((reservation) => {
+    const link = byId.get(reservation.id);
+    if (!link || reservation.ticketHistoryId !== link.after.ticketHistoryId
+      || reservation.isOverbooked !== link.after.isOverbooked) return [];
+    return [{ ...reservation, ...getTicketLink(link.before) }];
+  });
+  if (restored.length) replaceSchoolHomeReservations(restored);
+  if (addedAttendanceIds.length) {
+    const ids = readJsonStorage(SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY, []);
+    const nextIds = ids.filter((id) => !addedAttendanceIds.includes(id));
+    if (nextIds.length !== ids.length) writeJsonStorage(SCHOOL_TICKET_ATTENDANCE_STORAGE_KEY, nextIds);
+  }
+}
+
+function clearPendingCancellation(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // A retry can identify committed cancellations from the archived ticket IDs.
+  }
+}
+
+function reassignDisconnectedReservations({ memberId, petId, ticketHistories, reservations, targets, today }) {
   const todayKey = getDateKey(today);
-  const reservations = getSchoolHomeReservations();
-  const member = getStoredMembers().find((item) => item.id === memberId);
-  const pet = member?.pets?.find((item) => item.id === petId);
-  const cancelledTicket = pet?.ticketHistories?.find((ticket) => ticket.id === ticketHistoryId);
-  const ticketHistories = pet?.ticketHistories || [];
   const candidates = reservations
     .filter((reservation) => {
       return reservation.memberId === memberId
         && reservation.petId === petId
-        && reservation.ticketHistoryId === ticketHistoryId
+        && targets.has(reservation.ticketHistoryId)
         && reservation.status !== "취소";
     })
     .sort(compareReservations);
   const availableTickets = ticketHistories
-    .filter((ticket) => ticket.id !== ticketHistoryId)
-    .filter((ticket) => !excludedTicketHistoryIds.includes(ticket.id))
-    .filter((ticket) => isCompatibleTicket(ticket, cancelledTicket))
-    .filter((ticket) => isAvailableTicket(ticket, reservations, { memberId, petId, ticketHistories }))
+    .filter((ticket) => !targets.has(ticket.id) && getTicketReservableCount(ticket) > 0
+      && isCancellableTicket(ticket, reservations, { memberId, petId, ticketHistories }))
     .sort((left, right) => compareTicketsByExpiry(left, right, reservations, { memberId, petId, ticketHistories }));
   const remainingByTicketId = new Map(availableTickets.map((ticket) => [
     ticket.id,
@@ -66,29 +139,34 @@ function reassignDisconnectedReservations({ memberId, petId, ticketHistoryId, to
   ]));
   const reassignedReservationIds = [];
   const unassignedReservationIds = [];
+  const updates = new Map();
+  const attendanceByTicket = new Map();
+  const attendedReservationIds = [];
 
   candidates.forEach((reservation) => {
-    const ticket = availableTickets.find((item) => (remainingByTicketId.get(item.id) || 0) > 0);
+    const cancelledTicket = targets.get(reservation.ticketHistoryId);
+    const ticket = availableTickets.find((item) => (remainingByTicketId.get(item.id) || 0) > 0 && isCompatibleTicket(item, cancelledTicket));
     if (!ticket) {
-      clearSchoolHomeReservationTicketHistory(reservation.id);
+      updates.set(reservation.id, {
+        ...reservation, isOverbooked: true, ticketHistoryId: "", ticketId: "", ticketName: "", remainingCountAlreadyDeducted: false,
+      });
       unassignedReservationIds.push(reservation.id);
       return;
     }
 
-    updateSchoolHomeReservationTicketHistory(reservation.id, ticket);
-    remainingByTicketId.set(ticket.id, (remainingByTicketId.get(ticket.id) || 0) - 1);
-    updateTicketHistoryCounters({
-      memberId,
-      petId,
-      ticketHistoryId: ticket.id,
-      reservableDelta: -1,
-      reservedDelta: isPastAttendance(reservation, todayKey) ? 1 : 0,
-      remainingDelta: isPastAttendance(reservation, todayKey) ? -1 : 0,
+    updates.set(reservation.id, {
+      ...reservation, isOverbooked: false, ticketHistoryId: ticket.id, ticketId: ticket.ticketId || ticket.id,
+      ticketName: ticket.ticketName || reservation.ticketName || "", remainingCountAlreadyDeducted: false,
     });
+    remainingByTicketId.set(ticket.id, (remainingByTicketId.get(ticket.id) || 0) - 1);
+    if (isPastAttendance(reservation, todayKey)) {
+      attendanceByTicket.set(ticket.id, (attendanceByTicket.get(ticket.id) || 0) + 1);
+      attendedReservationIds.push(reservation.id);
+    }
     reassignedReservationIds.push(reservation.id);
   });
 
-  return { reassignedReservationIds, unassignedReservationIds };
+  return { updates, attendanceByTicket, attendedReservationIds, reassignedReservationIds, unassignedReservationIds };
 }
 
 function isCompatibleTicket(ticket, cancelledTicket) {
@@ -96,9 +174,9 @@ function isCompatibleTicket(ticket, cancelledTicket) {
   return ticket?.type === cancelledTicket.type;
 }
 
-function isAvailableTicket(ticket, reservations, context) {
+function isCancellableTicket(ticket, reservations, context) {
   const status = getTicketStatus(ticket, reservations, context);
-  return getTicketReservableCount(ticket) > 0 && (status === "사용 전" || status === "사용 중");
+  return status === "사용 전" || status === "사용 중";
 }
 
 function compareReservations(left, right) {

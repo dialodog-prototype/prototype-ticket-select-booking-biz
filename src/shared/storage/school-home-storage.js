@@ -2,6 +2,11 @@ import { readJsonStorage, writeJsonStorage } from "./storage-utils.js";
 
 export const SCHOOL_HOME_RESERVATIONS_STORAGE_KEY = "schoolHomeReservations";
 
+export function withSchoolReservationWriteLock(write) {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request("school-reservation-registration", write) : write();
+}
+
 const LEGACY_SCHOOL_DUMMY_RESERVATION_IDS = new Set(
   Array.from({ length: 12 }, (_, index) => `school-reservation-${index + 1}`)
 );
@@ -30,6 +35,28 @@ export function saveSchoolHomeReservation(reservation) {
     nextReservation,
   ]);
   return { ...nextReservation };
+}
+
+export function replaceSchoolHomeReservations(reservations) {
+  const stored = readJsonStorage(SCHOOL_HOME_RESERVATIONS_STORAGE_KEY, []);
+  const byId = new Map((Array.isArray(stored) ? stored : []).map((reservation) => [reservation.id, reservation]));
+  reservations.forEach((reservation) => byId.set(reservation.id, reservation));
+  writeJsonStorage(SCHOOL_HOME_RESERVATIONS_STORAGE_KEY, [...byId.values()]);
+}
+
+export function registerSchoolHomeReservationBatch(batch) {
+  const stored = readJsonStorage(SCHOOL_HOME_RESERVATIONS_STORAGE_KEY, []);
+  const additions = (Array.isArray(stored) ? stored : [])
+    .filter((reservation) => !LEGACY_SCHOOL_DUMMY_RESERVATION_IDS.has(reservation?.id));
+  const existing = new Map([...SCHOOL_HOME_RESERVATIONS, ...additions].map((reservation) => [reservation.id, reservation]));
+  const { memberId, petId } = batch[0];
+  const dates = new Set(batch.map((reservation) => reservation.date));
+  for (const reservation of existing.values()) {
+    if (reservation.status !== "취소" && reservation.memberId === memberId
+      && reservation.petId === petId && dates.has(reservation.date)) return null;
+  }
+  writeJsonStorage(SCHOOL_HOME_RESERVATIONS_STORAGE_KEY, [...additions, ...batch]);
+  return [...existing.values(), ...batch];
 }
 
 export function removeSchoolHomeReservation(reservationId) {

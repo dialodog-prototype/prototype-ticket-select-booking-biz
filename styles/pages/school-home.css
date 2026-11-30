@@ -21,7 +21,7 @@
   display: flex;
   flex-direction: column;
   overflow: auto;
-  border-radius: 16px;
+  border-radius: var(--radius-7);
   background: var(--color-surface);
 }
 
@@ -276,7 +276,7 @@
 .school-registration-calendar {
   overflow: hidden;
   border: 1px solid var(--color-border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-4);
 }
 
 .school-registration-weekdays,
@@ -514,7 +514,7 @@
   display: flex;
   flex-direction: column;
   overflow: auto;
-  border-radius: 16px;
+  border-radius: var(--radius-7);
   background: var(--color-surface);
 }
 
@@ -600,7 +600,7 @@
 
 .school-home-screen .calendar-panel {
   background: var(--color-surface);
-  border-radius: 12px;
+  border-radius: var(--radius-5);
 }
 
 .school-home-screen .calendar-panel[data-platform="web"] {
@@ -690,7 +690,7 @@
 .school-home-screen .calendar-date {
   min-height: 48px;
   border: 1px solid #f1f1f2;
-  border-radius: 10px;
+  border-radius: var(--radius-4);
   background: #ffffff;
   color: #333333;
   font-weight: 500;
@@ -733,7 +733,7 @@
   justify-content: center;
   min-width: 34px;
   height: 20px;
-  border-radius: 10px;
+  border-radius: var(--radius-4);
   padding: 0 8px;
   font-size: 12px;
   font-weight: 700;
@@ -743,7 +743,7 @@
   position: absolute;
   top: 8px;
   right: 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-2);
   background: #fff1f1;
   color: #ed6060;
 }
@@ -825,7 +825,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 14px;
+  border-radius: var(--radius-6);
   padding-top: 0;
 }
 
@@ -943,7 +943,7 @@
   height: min(680px, calc(100vh - 48px));
   max-height: calc(100vh - 48px);
   overflow: auto;
-  border-radius: 12px;
+  border-radius: var(--radius-5);
   padding: 0 24px 24px;
   background: var(--color-surface);
 }
@@ -1039,7 +1039,7 @@
   width: min(320px, calc(100% - 32px));
   transform: translateX(-50%);
   border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-radius: var(--radius-4);
   padding: 14px;
   background: var(--color-surface);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
@@ -1107,7 +1107,7 @@
   width: 100px;
   height: 42px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-3);
   background: #d7d7d9;
   color: #ffffff;
   font-weight: 700;
@@ -1123,7 +1123,7 @@
 
 .school-reservation-table {
   border: 1px solid #f1f1f2;
-  border-radius: 10px;
+  border-radius: var(--radius-4);
   overflow: hidden;
 }
 
@@ -1315,7 +1315,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: var(--radius-3);
   background: #1e78f0;
 }
 
@@ -1449,7 +1449,7 @@
     align-items: center;
     gap: 4px;
     border: 2px solid var(--color-primary);
-    border-radius: 10px;
+    border-radius: var(--radius-4);
     padding: 0 8px;
   }
 
@@ -1573,7 +1573,7 @@
   .school-app-pickdrop-registration-date-list {
     flex: 0 0 auto;
     overflow: visible;
-    border-radius: 10px;
+    border-radius: var(--radius-4);
   }
 
   .school-app-pickdrop-registration-date-row {
@@ -1618,7 +1618,7 @@
 
   .school-app-reservation-register-body .school-registration-member-search {
     height: 52px;
-    border-radius: 10px;
+    border-radius: var(--radius-4);
     font-size: 16px;
   }
 
@@ -1765,7 +1765,7 @@
     width: 100%;
     min-width: 0;
     height: 52px;
-    border-radius: 16px;
+    border-radius: var(--radius-7);
     font-size: 16px;
   }
 
@@ -1773,7 +1773,7 @@
     width: 100%;
     min-width: 0;
     height: 52px;
-    border-radius: 16px;
+    border-radius: var(--radius-7);
     font-size: 16px;
   }
 
@@ -1786,7 +1786,7 @@
     width: 100%;
     height: auto;
     max-height: calc(100vh - 24px);
-    border-radius: 18px 18px 0 0;
+    border-radius: var(--radius-8) var(--radius-8) 0 0;
   }
 
   .school-registration-modal-header {
@@ -1860,7 +1860,7 @@
     width: 100%;
     height: auto;
     max-height: calc(100vh - 24px);
-    border-radius: 18px 18px 0 0;
+    border-radius: var(--radius-8) var(--radius-8) 0 0;
   }
 
   .pickdrop-registration-date-row {

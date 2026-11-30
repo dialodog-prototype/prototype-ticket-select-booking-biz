@@ -99,26 +99,6 @@
   color: var(--color-text-secondary);
 }
 
-.school-app-ticket-sheet-header {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 40px;
-  align-items: center;
-  margin-bottom: 16px;
-}
-
-.school-app-ticket-sheet-header h2 {
-  grid-column: 2;
-  grid-row: 1;
-  margin: 0;
-  font-size: 20px;
-  text-align: center;
-}
-
-.school-app-ticket-sheet-header > .button--icon {
-  grid-column: 1;
-  grid-row: 1;
-}
-
 .school-app-ticket-sheet-option {
   display: flex;
   align-items: center;

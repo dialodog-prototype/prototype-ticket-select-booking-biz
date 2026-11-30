@@ -1,3 +1,4 @@
+import { createModalOverlay } from "../../shared/components/modal.js";
 import { createElement } from "../../shared/utils/dom.js";
 import { getCalendarMatrix, getMonthLabel, getTodayDateKey, shiftMonth } from "../school-home/school-home-state.js";
 
@@ -57,4 +58,29 @@ export function createTicketExpiryCalendar({ selectedDate, minDate, disabled = f
   calendar.append(controls, weekdays, dates);
   render();
   return calendar;
+}
+
+export function createTicketExpiryCalendarDialog({ selectedDate, minDate, trigger, onSelect }) {
+  const close = () => overlay.remove();
+  const overlay = createModalOverlay({
+    className: "alert-overlay",
+    dataset: { area: "webTicketExpiryCalendar", modal: "webTicketExpiryCalendar" },
+  }, { onEscape: close, returnFocusTo: trigger });
+  const dialog = createElement("div", { className: "alert-dialog", ariaLabel: "만료일 변경" });
+  const content = createElement("div", { className: "alert-dialog-content" });
+  const calendar = createTicketExpiryCalendar({
+    selectedDate, minDate,
+    onSelect: (date) => {
+      if (date === selectedDate || onSelect(date, dialog)) close();
+    },
+  });
+  content.append(createElement("strong", { className: "alert-dialog-title", textContent: "만료일 변경" }), calendar);
+  const closeButton = createElement("button", {
+    className: "button button--alert-secondary alert-dialog__button", type: "button", textContent: "닫기",
+  });
+  closeButton.addEventListener("click", close);
+  const actions = createElement("div", { className: "alert-dialog-actions modal-footer-actions", childNodes: [closeButton] });
+  dialog.append(content, actions);
+  overlay.append(dialog);
+  return overlay;
 }

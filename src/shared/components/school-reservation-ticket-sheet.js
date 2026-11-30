@@ -1,20 +1,20 @@
-import { createModalOverlay } from "./modal.js";
+import { createAppBottomSheet } from "./app-bottom-sheet.js";
 import { createElement } from "../utils/dom.js";
 import { getTicketReservableCount } from "../services/school-reservation-ticket-service.js";
 
-export function createSchoolReservationTicketSheet({ tickets, selectedId, getLabel, getValidityLabel, showReservableCount = true, formatReservableCount = (count) => `예약 가능 : ${count}회`, showValidity = true, isDisabled = () => false, onSelect, onClose }) {
+export function createSchoolReservationTicketSheet({ title = "이용권 선택", tickets, selectedId, getLabel, getValidityLabel, showReservableCount = true, formatReservableCount = (count) => `예약 가능 : ${count}회`, showValidity = true, validityLabel = "기간", isDisabled = () => false, confirmLabel, onSelect, onClose }) {
   let pendingId = selectedId || "";
-  const close = () => { overlay.remove(); onClose?.(); };
-  const overlay = createModalOverlay({ className: "school-app-ticket-sheet-overlay", dataset: { area: "reservationTicketSheet" } }, { onEscape: close });
-  const sheet = createElement("div", { className: "school-app-ticket-sheet" });
-  sheet.setAttribute("aria-label", "이용권 선택");
-  const header = createElement("header", { className: "school-app-ticket-sheet-header" });
-  const closeButton = createElement("button", { className: "button button--icon", type: "button", ariaLabel: "이용권 선택 닫기", dataset: { action: "closeTicketSheet" } });
-  closeButton.append(createElement("img", { className: "button__icon", src: "../assets/iconClose.svg", alt: "" }));
-  closeButton.addEventListener("click", close);
-  header.append(createElement("h2", { textContent: "이용권 선택" }), closeButton);
   const list = createElement("div", { className: "school-app-ticket-sheet-list" });
   const content = createElement("div", { className: "school-app-ticket-sheet-content" });
+  const confirmButton = confirmLabel && createElement("button", {
+    className: "button button--primary", type: "button", textContent: confirmLabel,
+    dataset: { action: "confirmReservationTicket" },
+  });
+  content.append(list);
+  const { overlay, close } = createAppBottomSheet({
+    title, content, footerButton: confirmButton, onClose,
+    area: "reservationTicketSheet", closeAction: "closeTicketSheet",
+  });
   const controls = new Map();
   const updateSelection = () => {
     controls.forEach(({ option, radio, ticket }) => {
@@ -23,6 +23,10 @@ export function createSchoolReservationTicketSheet({ tickets, selectedId, getLab
       option.classList.toggle("is-selected", radio.checked);
       option.dataset.state = radio.disabled ? "disabled" : radio.checked ? "selected" : "idle";
     });
+    if (confirmButton) {
+      const selected = controls.get(pendingId);
+      confirmButton.disabled = !selected || pendingId === selectedId || isDisabled(selected.ticket);
+    }
   };
   if (!tickets.length) list.append(createElement("p", { className: "school-registration-ticket-empty", textContent: "사용 가능한 이용권이 없습니다." }));
   tickets.forEach((ticket) => {
@@ -34,6 +38,7 @@ export function createSchoolReservationTicketSheet({ tickets, selectedId, getLab
     radio.name = "ticketSheetSelection";
     radio.addEventListener("click", () => {
       if (isDisabled(ticket)) { updateSelection(); return; }
+      if (confirmButton) { pendingId = ticket.id; updateSelection(); return; }
       if (ticket.id === selectedId) { close(); return; }
       pendingId = ticket.id;
       updateSelection();
@@ -46,7 +51,7 @@ export function createSchoolReservationTicketSheet({ tickets, selectedId, getLab
       details.append(createElement("span", { textContent: formatReservableCount(getTicketReservableCount(ticket)) }));
     }
     if (showValidity) {
-      details.append(createElement("span", { className: "school-app-ticket-sheet-validity", textContent: `기간 : ${getValidityLabel(ticket)}` }));
+      details.append(createElement("span", { className: "school-app-ticket-sheet-validity", textContent: `${validityLabel} : ${getValidityLabel(ticket)}` }));
     }
     text.append(createElement("strong", { textContent: getLabel(ticket) }), details);
     option.append(radio, text);
@@ -54,8 +59,11 @@ export function createSchoolReservationTicketSheet({ tickets, selectedId, getLab
     list.append(option);
   });
   updateSelection();
-  content.append(list);
-  sheet.append(header, content);
-  overlay.append(sheet);
+  if (confirmButton) {
+    confirmButton.addEventListener("click", () => {
+      if (confirmButton.disabled) return;
+      if (onSelect(controls.get(pendingId).ticket) !== false) overlay.remove();
+    });
+  }
   return overlay;
 }

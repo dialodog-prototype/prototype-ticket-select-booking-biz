@@ -26,10 +26,12 @@ export function getTicketChangePreview(reservation, tickets, currentTicketId, ne
   })).filter((item) => item.before !== item.after);
 }
 
-export function getReservationEditSnapshot(reservationId) {
-  const reservations = getSchoolHomeReservations();
+export function getReservationEditSnapshot(reservationId, {
+  reservations = getSchoolHomeReservations(),
+  members = getStoredMembers(),
+} = {}) {
   const reservation = reservations.find((item) => item.id === reservationId);
-  const member = getStoredMembers().find((item) => item.id === reservation?.memberId);
+  const member = members.find((item) => item.id === reservation?.memberId);
   return JSON.stringify({ reservationId: reservation?.id || null, data: getReservationRegistrationSnapshot(member, reservations) });
 }
 

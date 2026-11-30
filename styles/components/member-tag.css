@@ -948,7 +948,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--radius-7) var(--radius-7) 0 0;
   padding: var(--space-3) var(--space-4) var(--space-5);
   background: var(--color-surface);
 }
@@ -957,7 +957,7 @@
   width: 48px;
   height: 5px;
   align-self: center;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--color-border-light);
 }
 
@@ -1027,7 +1027,7 @@
   height: min(64vh, 520px);
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
-  border-radius: 12px 12px 0 0;
+  border-radius: var(--radius-5) var(--radius-5) 0 0;
   padding: var(--space-4);
   background: var(--color-surface);
 }
@@ -1240,6 +1240,6 @@
 
   .member-tag-management-modal {
     width: min(100vw, 430px);
-    border-radius: 12px 12px 0 0;
+    border-radius: var(--radius-5) var(--radius-5) 0 0;
   }
 }

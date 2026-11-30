@@ -2,8 +2,7 @@
   right: 0;
 }
 
-.app-bottom-sheet-overlay,
-.school-app-ticket-sheet-overlay {
+.app-bottom-sheet-overlay {
   position: fixed;
   z-index: 60;
   inset: 0;
@@ -12,15 +11,27 @@
   background: rgba(0, 0, 0, 0.35);
 }
 
-.app-bottom-sheet,
-.school-app-ticket-sheet {
+.app-bottom-sheet {
   width: min(100%, 430px);
   max-height: 70vh;
   margin: 0 auto;
   overflow-y: auto;
-  border-radius: 24px 24px 0 0;
+  border-radius: var(--radius-9) var(--radius-9) 0 0;
   padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
   background: var(--color-surface);
+}
+
+.app-bottom-sheet__header {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.app-bottom-sheet__title {
+  margin: 0;
+  font-size: 20px;
+  text-align: center;
 }
 
 .modal-footer-actions {
