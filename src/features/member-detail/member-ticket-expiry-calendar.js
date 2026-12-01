@@ -1,9 +1,8 @@
-import { createHeaderIconButton } from "../../shared/components/header-icon-button.js";
 import { createModalOverlay } from "../../shared/components/modal.js";
 import { createElement } from "../../shared/utils/dom.js";
 import { getCalendarMatrix, getMonthLabel, getTodayDateKey, shiftMonth } from "../school-home/school-home-state.js";
 
-export function createTicketExpiryCalendar({ selectedDate, minDate, disabled = false, hideAdjacentDates = false, onSelect }) {
+export function createTicketExpiryCalendar({ selectedDate, minDate, disabled = false, onSelect }) {
   let month = (selectedDate || minDate || getTodayDateKey()).slice(0, 7);
   const calendar = createElement("div", {
     className: "reservation-datepicker__body member-ticket-expiry-calendar",
@@ -25,13 +24,8 @@ export function createTicketExpiryCalendar({ selectedDate, minDate, disabled = f
     next.disabled = disabled;
     dates.replaceChildren();
     getCalendarMatrix(month).forEach((week) => {
-      if (hideAdjacentDates && !week.some((cell) => cell.isCurrentMonth)) return;
       const row = createElement("div", { className: "reservation-datepicker__week" });
       week.forEach((cell) => {
-        if (hideAdjacentDates && !cell.isCurrentMonth) {
-          row.append(createElement("span"));
-          return;
-        }
         const isSelected = cell.dateKey === selectedDate;
         const button = createElement("button", {
           className: "reservation-datepicker__date",
@@ -74,20 +68,19 @@ export function createTicketExpiryCalendarDialog({ selectedDate, minDate, trigge
   }, { onEscape: close, returnFocusTo: trigger });
   const dialog = createElement("div", { className: "alert-dialog", ariaLabel: "만료일 변경" });
   const content = createElement("div", { className: "alert-dialog-content" });
-  const header = createElement("header", { className: "alert-dialog-header" });
-  const closeButton = createHeaderIconButton({
-    className: "button button--icon", icon: "close", ariaLabel: "만료일 변경 닫기",
-  });
-  closeButton.addEventListener("click", close);
-  header.append(createElement("strong", { className: "alert-dialog-title", textContent: "만료일 변경" }), closeButton);
   const calendar = createTicketExpiryCalendar({
-    selectedDate, minDate, hideAdjacentDates: true,
+    selectedDate, minDate,
     onSelect: (date) => {
       if (date === selectedDate || onSelect(date, dialog)) close();
     },
   });
-  content.append(header, calendar);
-  dialog.append(content);
+  content.append(createElement("strong", { className: "alert-dialog-title", textContent: "만료일 변경" }), calendar);
+  const closeButton = createElement("button", {
+    className: "button button--alert-secondary alert-dialog__button", type: "button", textContent: "닫기",
+  });
+  closeButton.addEventListener("click", close);
+  const actions = createElement("div", { className: "alert-dialog-actions modal-footer-actions", childNodes: [closeButton] });
+  dialog.append(content, actions);
   overlay.append(dialog);
   return overlay;
 }

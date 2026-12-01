@@ -16,11 +16,8 @@ import { compareTicketsByNameAndIssue, getAvailableReservationTickets, getDefaul
 import {
   createSchoolReservation,
   getRegistrationValidation,
-  getRegistrationReservationsByDate,
   getReservationPet,
-  getReservationRegistrationPlan,
   getReservationRegistrationSnapshot,
-  hasReservationRegistrationChanged,
   reconcileReservationRegistrationSelection,
   shouldRequireTicketChange,
 } from "./school-home-reservation-service.js";
@@ -45,6 +42,7 @@ const CHEVRON_LEFT_ICON_PATH = "../assets/iconChevronLeft.svg";
 const CHEVRON_RIGHT_ICON_PATH = "../assets/iconChevronRight.svg";
 const DAYOFF_ICON_PATH = "../assets/iconDayoff.svg";
 const CALENDAR_ICON_PATH = "../assets/iconCalendar.svg";
+const CHECK_ICON_PATH = "../assets/iconCheckCircle.svg";
 const RESERVATION_SUCCESS_TOAST_MESSAGE = "예약이 등록되었습니다.";
 const TICKET_CHANGE_REQUIRED_TOAST_MESSAGE = "날짜를 더 선택하려면 '이어서 등록'을 눌러 주세요.";
 const HEADER_ICON_ACTIONS = {
@@ -1104,7 +1102,7 @@ function createAppReservationMemberField(schoolHomeState, draft) {
   if (member && pet && (overbookedCount > 0 || !getAvailableReservationTickets(pet, schoolHomeState.reservations, draft.memberId).length)) {
     field.append(createElement("p", {
       className: "field__error school-registration-member-notice",
-      textContent: overbookedCount > 0 ? "초과 등록 내역이 있습니다." : "이용권이 없는 회원입니다.",
+      textContent: overbookedCount > 0 ? "초과 등록한 회원입니다." : "이용권이 없는 회원입니다.",
       dataset: { field: "reservationMemberTicketNotice" },
     }));
   }
@@ -1337,7 +1335,7 @@ function createReservationMemberField(schoolHomeState, draft) {
   if (selectedMember && selectedPet && (overbookedCount > 0 || !getAvailableReservationTickets(selectedPet, schoolHomeState.reservations, draft.memberId).length)) {
     searchWrap.append(createElement("p", {
       className: "field__error school-registration-member-notice",
-      textContent: overbookedCount > 0 ? "초과 등록 내역이 있습니다." : "이용권이 없는 회원입니다.",
+      textContent: overbookedCount > 0 ? "초과 등록한 회원입니다." : "이용권이 없는 회원입니다.",
       dataset: { field: "reservationMemberTicketNotice" },
     }));
   }
@@ -1481,9 +1479,8 @@ function createReservationDateField(schoolHomeState, draft, { isAppRegistration 
   const selectedMember = schoolHomeState.members.find((member) => member.id === draft.memberId);
   const selectedPet = getReservationPet(selectedMember, draft.petId);
   const availableTickets = getAvailableReservationTickets(selectedPet, schoolHomeState.reservations, draft.memberId);
-  const selectedTicket = availableTickets.find((ticket) => ticket.id === draft.ticketId);
-  const existingByDate = getRegistrationReservationsByDate(draft, schoolHomeState.reservations);
-  const plan = getReservationRegistrationPlan(draft.selectedDates, existingByDate, selectedTicket);
+  const selectedTicket = availableTickets.find((ticket) => ticket.id === draft.ticketId)
+    || getTicketHistoryById(selectedPet, draft.ticketId);
   const hasSelectedMemberPet = Boolean(selectedMember && selectedPet);
   const isMemberSelected = hasSelectedMemberPet;
   const isCalendarEnabled = isMemberSelected && (isAppRegistration || !availableTickets.length || Boolean(selectedTicket));
@@ -1531,47 +1528,57 @@ function createReservationDateField(schoolHomeState, draft, { isAppRegistration 
         row.append(createElement("span"));
         return;
       }
-      const existingReservation = existingByDate.get(cell.dateKey);
+      const existingReservation = hasSelectedMemberPet && schoolHomeState.reservations.find((reservation) => {
+        return reservation.status !== "취소"
+          && reservation.memberId === selectedMember.id
+          && reservation.petId === selectedPet.id
+          && reservation.date === cell.dateKey;
+      });
       const isAlreadyReserved = Boolean(existingReservation);
-      const canLinkReservation = Boolean(existingReservation?.isOverbooked && selectedTicket);
       const isPastReservation = isAlreadyReserved && isPastDateKey(cell.dateKey);
       const unavailable = isSchoolCapacityClosed(schoolHomeState, cell.dateKey);
       const isSelected = draft.selectedDates.includes(cell.dateKey);
-      const isOverbooked = !plan.ticketDates.has(cell.dateKey) && (isSelected || existingReservation?.isOverbooked);
-      const isChecked = isSelected || existingReservation?.isOverbooked || (!isAppRegistration && isAlreadyReserved);
+      const activeTicket = getTicketHistoryById(selectedPet, draft.ticketId) || selectedTicket;
+      const ticketCapacity = getTicketReservableCount(activeTicket);
+      const selectedDateIndex = draft.selectedDates.indexOf(cell.dateKey);
+      const usesSelectedTicket = isSelected && Boolean(draft.ticketId) && selectedDateIndex < ticketCapacity;
+      const isOverbookedSelection = isSelected && !usesSelectedTicket;
+      const isChecked = isSelected || (!isAppRegistration && isAlreadyReserved);
       const isDateDisabled = !isCalendarEnabled
-        || (isAlreadyReserved ? !canLinkReservation : unavailable);
+        || unavailable
+        || isAlreadyReserved;
       const dateButton = createElement("button", {
-        className: ["school-registration-date", isPastReservation ? "is-past" : "", unavailable && !canLinkReservation ? "is-unavailable" : "", isDateDisabled ? "is-disabled" : "", isChecked ? "is-checked" : "", isAlreadyReserved && !canLinkReservation ? "is-reserved" : ""].filter(Boolean).join(" "),
+        className: ["school-registration-date", isPastReservation ? "is-past" : "", unavailable ? "is-unavailable" : "", isDateDisabled ? "is-disabled" : "", isChecked ? "is-checked" : "", isOverbookedSelection || existingReservation?.isOverbooked ? "is-overbooked" : "", isAlreadyReserved ? "is-reserved" : ""].filter(Boolean).join(" "),
         type: "button",
-        ariaLabel: `${cell.dateKey}${isOverbooked ? " 초과 예약" : isSelected ? " 이용권 연결 선택" : isAlreadyReserved ? " 예약됨" : ""}`,
-        dataset: {
-          action: "toggleReservationDate",
-          entityId: cell.dateKey,
-          state: isOverbooked ? "overbooked" : isSelected ? "selected" : isAlreadyReserved ? "reserved" : unavailable ? "unavailable" : "idle",
-        },
+        dataset: { action: "toggleReservationDate", entityId: cell.dateKey, state: !isCalendarEnabled ? "disabled" : isAlreadyReserved ? "reserved" : unavailable ? "unavailable" : isSelected ? "selected" : "idle" },
       });
       dateButton.disabled = isDateDisabled;
-      if (!isDateDisabled) dateButton.setAttribute("aria-pressed", String(isSelected));
       dateButton.append(createElement("span", { className: "school-registration-date-number", textContent: String(cell.dayNumber) }));
-      if (cell.isHoliday && !(isAppRegistration && isSelected && isOverbooked)) {
+      if (cell.isHoliday && !(isAppRegistration && isOverbookedSelection)) {
         dateButton.append(createElement("span", { className: "school-registration-date-holiday", textContent: "휴무" }));
       }
-      if (!isAppRegistration && isChecked) {
-        dateButton.append(createElement("span", { className: "school-registration-date-check" }));
+      if (!isAppRegistration) {
+        const shouldShowCheck = isChecked;
+        if (shouldShowCheck) {
+          dateButton.append(createElement("img", {
+            className: "school-registration-date-check",
+            src: CHECK_ICON_PATH,
+            alt: "",
+            ariaLabel: isAlreadyReserved ? "예약된 날짜" : "선택된 날짜",
+          }));
+        }
       }
       dateButton.addEventListener("click", () => {
-        if (!isSelected && shouldRequireTicketChange({
+        if (isSelected) {
+          draft.selectedDates = draft.selectedDates.filter((date) => date !== cell.dateKey);
+        } else if (shouldRequireTicketChange({
           selectedDateCount: draft.selectedDates.length,
-          selectedTicket,
+          selectedTicket: activeTicket,
           availableTickets,
         })) {
           setSchoolHomeToast(schoolHomeState, TICKET_CHANGE_REQUIRED_TOAST_MESSAGE);
         } else {
-          const dates = isSelected
-            ? draft.selectedDates.filter((date) => date !== cell.dateKey)
-            : [...draft.selectedDates, cell.dateKey];
-          draft.selectedDates = getReservationRegistrationPlan(dates, existingByDate, selectedTicket).dates;
+          draft.selectedDates = [...draft.selectedDates, cell.dateKey].sort();
         }
         rerender(schoolHomeState);
       });
@@ -1584,25 +1591,29 @@ function createReservationDateField(schoolHomeState, draft, { isAppRegistration 
   return field;
 }
 
+function getTicketHistoryById(pet, ticketId) {
+  if (!ticketId) return null;
+  return (pet?.ticketHistories || []).find((ticket) => ticket.id === ticketId || ticket.ticketId === ticketId) || null;
+}
+
 function createReservationRegistrationFooter(schoolHomeState, draft, { isAppRegistration = false } = {}) {
   const member = schoolHomeState.members.find((item) => item.id === draft.memberId);
   const pet = getReservationPet(member, draft.petId);
   const availableTickets = getAvailableReservationTickets(pet, schoolHomeState.reservations, draft.memberId);
   const selectedTicket = availableTickets.find((ticket) => ticket.id === draft.ticketId);
   const totalCount = getTicketReservableCount(selectedTicket);
-  const existingByDate = getRegistrationReservationsByDate(draft, schoolHomeState.reservations);
-  const plan = getReservationRegistrationPlan(draft.selectedDates, existingByDate, selectedTicket);
+  const selectedCount = draft.selectedDates.length;
   const memberOverbookedCount = getOverbookedReservationCount(schoolHomeState.reservations, { memberId: draft.memberId, petId: draft.petId });
-  const overbookedCount = memberOverbookedCount + plan.newOverbookedCount - plan.linkedOverbookedCount;
-  const isOverLimit = plan.newOverbookedCount > 0;
+  const existingOverbookedCount = isAppRegistration ? 0 : memberOverbookedCount;
+  const overbookedCount = existingOverbookedCount + Math.max(selectedCount - totalCount, 0);
+  const isOverLimit = overbookedCount > 0;
   const validation = getRegistrationValidation({
     member,
     pet,
-    selectedDates: plan.dates,
+    selectedDates: draft.selectedDates,
     reservations: schoolHomeState.reservations,
     capacityClosedDates: schoolHomeState.capacityClosedDates,
     allowOverLimit: true,
-    allowOverbookedLinks: Boolean(selectedTicket),
   });
   const canSubmitRegistration = validation.isValid && (isAppRegistration || Boolean(selectedTicket) || !availableTickets.length);
   const canContinueRegistration = canSubmitRegistration && availableTickets.length > 1;
@@ -1611,8 +1622,8 @@ function createReservationRegistrationFooter(schoolHomeState, draft, { isAppRegi
   });
   const count = createElement("div", { className: isOverLimit ? "school-registration-count is-error" : "school-registration-count" });
   count.append(createElement("strong", { textContent: "예약 횟수" }));
-  count.append(createElement("span", { textContent: `총 ${plan.dates.length} / ${totalCount}회` }));
-  if (overbookedCount > 0) {
+  count.append(createElement("span", { textContent: `총 ${selectedCount} / ${totalCount}회` }));
+  if (isOverLimit && !isAppRegistration) {
     count.append(createElement("em", { textContent: `${overbookedCount}회 초과` }));
   }
   footer.append(count);
@@ -1634,9 +1645,10 @@ function createReservationRegistrationFooter(schoolHomeState, draft, { isAppRegi
       "button--primary",
       "school-registration-submit-button",
       isOverLimit ? "button--danger" : "",
+      existingOverbookedCount > 0 ? "school-registration-over-limit-submit-button" : "",
     ].filter(Boolean).join(" "),
     type: "button",
-    textContent: isOverLimit ? "초과 등록" : "등록 완료",
+    textContent: isOverLimit || !availableTickets.length || memberOverbookedCount > 0 ? "초과 등록" : "등록 완료",
     dataset: { action: "submitSchoolReservation", state: canSubmitRegistration ? "enabled" : "disabled" },
   });
   submitButton.disabled = !canSubmitRegistration;
@@ -1877,8 +1889,7 @@ function submitSchoolReservations(schoolHomeState, draft, { preserveMember = fal
   const reservations = getSchoolHomeReservations();
   if (draft.registrationSnapshot) {
     const member = members.find((item) => item.id === draft.memberId);
-    const currentSnapshot = getReservationRegistrationSnapshot(member, reservations);
-    if (hasReservationRegistrationChanged(draft.registrationSnapshot.value, currentSnapshot, draft)) {
+    if (draft.registrationSnapshot.value !== getReservationRegistrationSnapshot(member, reservations)) {
       showRegistrationFailure(schoolHomeState, draft, {
         message: "예약 또는 이용권에 변동이 있습니다.\n다시 시도해 주세요.",
         hasChanged: true,
@@ -1890,52 +1901,29 @@ function submitSchoolReservations(schoolHomeState, draft, { preserveMember = fal
   schoolHomeState.reservations = reservations;
   const member = schoolHomeState.members.find((item) => item.id === draft.memberId);
   const pet = getReservationPet(member, draft.petId);
-  const availableTickets = getAvailableReservationTickets(pet, reservations, draft.memberId);
-  const selectedTicket = availableTickets.find((ticket) => ticket.id === draft.ticketId);
-  if (!selectedTicket && (draft.ticketId || availableTickets.length)) {
-    showRegistrationFailure(schoolHomeState, draft, {
-      message: availableTickets.length ? "이용권을 선택해 주세요." : "사용 가능한 이용권이 없습니다.",
-      hasChanged: true,
-    });
-    return;
-  }
+  const selectedDates = [...new Set(draft.selectedDates)].sort();
   const validation = getRegistrationValidation({
     member,
     pet,
-    selectedDates: draft.selectedDates,
-    reservations,
+    selectedDates,
+    reservations: schoolHomeState.reservations,
     capacityClosedDates: schoolHomeState.capacityClosedDates,
     allowOverLimit: true,
-    allowOverbookedLinks: Boolean(selectedTicket),
   });
   if (!validation.isValid) {
     showRegistrationFailure(schoolHomeState, draft, { message: validation.message });
     return;
   }
-  const existingByDate = getRegistrationReservationsByDate(draft, reservations);
-  const plan = getReservationRegistrationPlan(draft.selectedDates, existingByDate, selectedTicket);
-  const requiresTicketChange = plan.newOverbookedCount > 0 && availableTickets.length > 1;
-  if (!plan.dates.length || requiresTicketChange) {
-    showRegistrationFailure(schoolHomeState, draft, {
-      message: requiresTicketChange ? TICKET_CHANGE_REQUIRED_TOAST_MESSAGE : "예약 가능한 날짜와 이용권을 다시 선택해 주세요.",
-      hasChanged: true,
-    });
+  const selectedTicket = getAvailableReservationTickets(pet, schoolHomeState.reservations, draft.memberId)
+    .find((ticket) => ticket.id === draft.ticketId);
+  if (draft.ticketId && !selectedTicket) {
+    showRegistrationFailure(schoolHomeState, draft, { message: "사용 가능한 이용권이 없습니다.", hasChanged: true });
     return;
   }
+  const ticketCapacity = getTicketReservableCount(selectedTicket);
   const createdAt = new Date().toISOString();
-  const batch = plan.dates.map((date) => {
-    const ticket = plan.ticketDates.has(date) ? selectedTicket : null;
-    const existing = existingByDate.get(date);
-    if (existing) {
-      return {
-        ...existing,
-        isOverbooked: false,
-        ticketHistoryId: ticket.id,
-        ticketId: ticket.ticketId || ticket.id,
-        ticketName: ticket.ticketName || "",
-        remainingCountAlreadyDeducted: false,
-      };
-    }
+  const batch = selectedDates.map((date, index) => {
+    const ticket = selectedTicket && index < ticketCapacity ? selectedTicket : null;
     const reservation = createSchoolReservation({
       member,
       pet,
@@ -1954,7 +1942,7 @@ function submitSchoolReservations(schoolHomeState, draft, { preserveMember = fal
   const nextMembers = syncTicketStatuses(members, nextReservations);
   schoolHomeState.reservations = nextReservations;
   schoolHomeState.members = nextMembers;
-  schoolHomeState.selectedDate = plan.dates[0];
+  schoolHomeState.selectedDate = selectedDates[0];
   setSchoolHomeToast(schoolHomeState, RESERVATION_SUCCESS_TOAST_MESSAGE);
   schoolHomeState.reservationRegisterDraft = createReservationRegisterDraft({
     memberId: preserveMember ? member?.id || "" : "",

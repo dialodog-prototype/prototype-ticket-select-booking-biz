@@ -50,24 +50,13 @@ export function registerSchoolHomeReservationBatch(batch) {
     .filter((reservation) => !LEGACY_SCHOOL_DUMMY_RESERVATION_IDS.has(reservation?.id));
   const existing = new Map([...SCHOOL_HOME_RESERVATIONS, ...additions].map((reservation) => [reservation.id, reservation]));
   const { memberId, petId } = batch[0];
-  const byDate = new Map(batch.map((reservation) => [reservation.date, reservation]));
-  const pendingLinks = new Set(batch.filter((reservation) => existing.has(reservation.id)).map((reservation) => reservation.id));
-  if (byDate.size !== batch.length) return null;
+  const dates = new Set(batch.map((reservation) => reservation.date));
   for (const reservation of existing.values()) {
-    if (reservation.status === "취소" || reservation.memberId !== memberId || reservation.petId !== petId) continue;
-    const update = byDate.get(reservation.date);
-    if (!update) continue;
-    if (reservation.id !== update.id || !reservation.isOverbooked || update.isOverbooked || !update.ticketHistoryId) return null;
-    pendingLinks.delete(reservation.id);
+    if (reservation.status !== "취소" && reservation.memberId === memberId
+      && reservation.petId === petId && dates.has(reservation.date)) return null;
   }
-  if (pendingLinks.size) return null;
-  const storedById = new Map(additions.map((reservation) => [reservation.id, reservation]));
-  for (const reservation of batch) {
-    storedById.set(reservation.id, reservation);
-    existing.set(reservation.id, reservation);
-  }
-  writeJsonStorage(SCHOOL_HOME_RESERVATIONS_STORAGE_KEY, [...storedById.values()]);
-  return [...existing.values()];
+  writeJsonStorage(SCHOOL_HOME_RESERVATIONS_STORAGE_KEY, [...additions, ...batch]);
+  return [...existing.values(), ...batch];
 }
 
 export function removeSchoolHomeReservation(reservationId) {

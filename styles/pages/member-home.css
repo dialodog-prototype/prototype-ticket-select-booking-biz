@@ -2292,6 +2292,11 @@ body[data-page="app-ticket-usage"] .member-ticket-detail-screen {
   text-align: center;
 }
 
+.member-ticket-expiry-controls {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .ticket-detail-modal-overlay {
   position: fixed;
   z-index: 50;
@@ -2303,25 +2308,12 @@ body[data-page="app-ticket-usage"] .member-ticket-detail-screen {
 }
 
 .ticket-detail-modal {
-  display: flex;
-  flex-direction: column;
   width: min(760px, calc(100vw - 48px));
   max-height: calc(100vh - 48px);
-  overflow: hidden;
-  border-radius: var(--radius-7);
-  background: var(--color-surface);
-}
-
-.ticket-detail-modal-body {
-  min-height: 0;
   overflow-y: auto;
+  border-radius: var(--radius-7);
   padding: 0 40px 40px;
-}
-
-.ticket-detail-modal-footer {
-  flex: 0 0 auto;
-  border-top: 1px solid var(--color-border-light);
-  padding: 16px 40px 24px;
+  background: var(--color-surface);
 }
 
 .ticket-detail-modal-header {
@@ -2357,7 +2349,7 @@ body[data-page="app-ticket-usage"] .member-ticket-detail-screen {
 .ticket-detail-summary {
   position: relative;
   border-radius: var(--radius-7);
-  padding: 24px;
+  padding: 32px 40px;
   background: #fafafa;
 }
 
@@ -2402,15 +2394,10 @@ body[data-page="app-ticket-usage"] .member-ticket-detail-screen {
 .ticket-detail-facts dt { color: #999999; }
 .ticket-detail-facts dd { margin: 0; }
 
-.ticket-detail-settings {
-  align-items: center;
-  margin: var(--space-5) 0 0;
-}
-
 .ticket-detail-usage {
   margin-top: 48px;
   border-top: 1px solid #eeeeee;
-  padding-top: 20px;
+  padding-top: 36px;
 }
 
 .ticket-detail-usage-header {
