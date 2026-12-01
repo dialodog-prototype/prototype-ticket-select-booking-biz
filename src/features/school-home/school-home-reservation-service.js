@@ -38,6 +38,20 @@ export function getReservationRegistrationSnapshot(member, reservations = []) {
   });
 }
 
+export function hasReservationRegistrationChanged(previousSnapshot, currentSnapshot, { petId, ticketId }) {
+  const getSelectedSnapshot = (snapshot) => {
+    const { pets, ...registration } = JSON.parse(snapshot);
+    const pet = pets.find((item) => item.id === petId);
+    return {
+      ...registration,
+      petId: pet?.id,
+      ticket: ticketId ? pet?.tickets.find((item) => item.id === ticketId) : undefined,
+      isTicketAvailable: Boolean(ticketId && pet?.availableTicketIds.includes(ticketId)),
+    };
+  };
+  return JSON.stringify(getSelectedSnapshot(previousSnapshot)) !== JSON.stringify(getSelectedSnapshot(currentSnapshot));
+}
+
 export function reconcileReservationRegistrationSelection(draft, member, reservations, { capacityClosedDates = [] } = {}) {
   const pet = getReservationPet(member, draft.petId);
   const tickets = getAvailableReservationTickets(pet, reservations, draft.memberId);

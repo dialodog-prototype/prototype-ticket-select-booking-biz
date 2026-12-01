@@ -20,6 +20,7 @@ import {
   getReservationPet,
   getReservationRegistrationPlan,
   getReservationRegistrationSnapshot,
+  hasReservationRegistrationChanged,
   reconcileReservationRegistrationSelection,
   shouldRequireTicketChange,
 } from "./school-home-reservation-service.js";
@@ -1876,7 +1877,8 @@ function submitSchoolReservations(schoolHomeState, draft, { preserveMember = fal
   const reservations = getSchoolHomeReservations();
   if (draft.registrationSnapshot) {
     const member = members.find((item) => item.id === draft.memberId);
-    if (draft.registrationSnapshot.value !== getReservationRegistrationSnapshot(member, reservations)) {
+    const currentSnapshot = getReservationRegistrationSnapshot(member, reservations);
+    if (hasReservationRegistrationChanged(draft.registrationSnapshot.value, currentSnapshot, draft)) {
       showRegistrationFailure(schoolHomeState, draft, {
         message: "예약 또는 이용권에 변동이 있습니다.\n다시 시도해 주세요.",
         hasChanged: true,
@@ -1892,7 +1894,7 @@ function submitSchoolReservations(schoolHomeState, draft, { preserveMember = fal
   const selectedTicket = availableTickets.find((ticket) => ticket.id === draft.ticketId);
   if (!selectedTicket && (draft.ticketId || availableTickets.length)) {
     showRegistrationFailure(schoolHomeState, draft, {
-      message: availableTickets.length ? "이용권을 다시 선택해 주세요." : "사용 가능한 이용권이 없습니다.",
+      message: availableTickets.length ? "이용권을 선택해 주세요." : "사용 가능한 이용권이 없습니다.",
       hasChanged: true,
     });
     return;
@@ -1912,9 +1914,10 @@ function submitSchoolReservations(schoolHomeState, draft, { preserveMember = fal
   }
   const existingByDate = getRegistrationReservationsByDate(draft, reservations);
   const plan = getReservationRegistrationPlan(draft.selectedDates, existingByDate, selectedTicket);
-  if (!plan.dates.length || (plan.newOverbookedCount && availableTickets.length > 1)) {
+  const requiresTicketChange = plan.newOverbookedCount > 0 && availableTickets.length > 1;
+  if (!plan.dates.length || requiresTicketChange) {
     showRegistrationFailure(schoolHomeState, draft, {
-      message: "예약 가능한 날짜와 이용권을 다시 선택해 주세요.",
+      message: requiresTicketChange ? TICKET_CHANGE_REQUIRED_TOAST_MESSAGE : "예약 가능한 날짜와 이용권을 다시 선택해 주세요.",
       hasChanged: true,
     });
     return;

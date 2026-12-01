@@ -1279,32 +1279,40 @@ function createWebTicketHistorySection(memberDetailState, member) {
   return section;
 }
 
-function addWebTicketHistoryControls(state, section, ticket, countCell, expiryCell) {
+function addWebTicketHistoryControls(state, modal, ticket, { countCell, expiryInput, expiryDate, saveButton }) {
   const initial = { reservableCount: getTicketReservableCount(ticket), expiresAt: ticket.expiresAt || "" };
-  const save = ({ reservableCount = initial.reservableCount, expiresAt }, errorContainer = section) => {
+  const draft = state.webTicketDetailDraft ??= { reservableCount: initial.reservableCount, expiresAt: expiryDate };
+  const countValue = countCell.querySelector("strong");
+
+  saveButton.addEventListener("click", () => {
+    if (saveButton.disabled) return;
     const memberId = state.selectedMember.id;
     const petId = state.selectedPet.id;
     let result;
     try {
       result = updateTicketHistory({
-        memberId, petId, ticketHistoryId: ticket.id, reservableCount, expiresAt,
+        memberId,
+        petId,
+        ticketHistoryId: ticket.id,
+        reservableCount: draft.reservableCount,
+        expiresAt: draft.expiresAt === expiryDate ? undefined : draft.expiresAt,
       }, { allowOverbooking: true, expectedValues: initial });
     } catch (error) {
       if (!error.isPrototypeOperationError) throw error;
     }
     if (!result?.didUpdate) {
-      showTicketOperationError(errorContainer);
-      return false;
+      showTicketOperationError(modal);
+      return;
     }
     state.members = result.members;
     state.reservations = result.reservations;
     state.selectedMember = result.members.find((member) => member.id === memberId);
     state.selectedPet = state.selectedMember.pets.find((pet) => pet.id === petId);
     state.selectedTicketHistory = state.selectedPet.ticketHistories.find((item) => item.id === ticket.id);
+    state.webTicketDetailDraft = null;
     state.toastMessage = "저장되었습니다.";
     rerender(state);
-    return true;
-  };
+  });
 
   const minus = createElement("button", {
     className: "member-ticket-count-button", type: "button", textContent: "−", ariaLabel: "예약 가능 횟수 줄이기",
@@ -1314,44 +1322,50 @@ function addWebTicketHistoryControls(state, section, ticket, countCell, expiryCe
     className: "member-ticket-count-button", type: "button", textContent: "+", ariaLabel: "예약 가능 횟수 늘리기",
     dataset: { action: "increaseWebTicketCount", entityId: ticket.id },
   });
-  minus.disabled = initial.reservableCount <= 0;
-  plus.disabled = initial.reservableCount >= MAX_TICKET_RESERVABLE_COUNT;
+  const renderDraft = () => {
+    const countChanged = draft.reservableCount !== initial.reservableCount;
+    const expiryChanged = draft.expiresAt !== expiryDate;
+    countValue.textContent = formatTicketReservableCount(countChanged ? draft.reservableCount : ticket);
+    countCell.dataset.state = (countChanged ? draft.reservableCount : getRawTicketReservableCount(ticket)) <= 2 ? "warning" : "normal";
+    if (expiryInput) expiryInput.value = formatTicketDate(draft.expiresAt);
+    minus.disabled = draft.reservableCount <= 0;
+    plus.disabled = draft.reservableCount >= MAX_TICKET_RESERVABLE_COUNT;
+    saveButton.disabled = !countChanged && !expiryChanged;
+  };
   for (const [button, delta] of [[minus, -1], [plus, 1]]) {
     button.addEventListener("click", () => {
-      if (button.disabled || !save({ reservableCount: initial.reservableCount + delta })) return;
-      const control = document.querySelector(`[data-area="ticketDetailModal"] [data-action="${button.dataset.action}"]`);
-      (control?.disabled ? control.parentElement.querySelector("button:not(:disabled)") : control)?.focus();
+      if (button.disabled) return;
+      draft.reservableCount += delta;
+      renderDraft();
+      if (button.disabled) (button === minus ? plus : minus).focus();
     });
   }
   countCell.prepend(minus);
   countCell.append(plus);
+  renderDraft();
 
   const startDate = getDateKey(ticket.startedAt);
-  if (!startDate || ticket.unlimitedValidity) return;
-  const calendarButton = createElement("button", {
-    className: "button button--secondary", type: "button", textContent: "달력",
-    ariaLabel: "만료일 달력 열기",
-    dataset: { action: "openWebTicketExpiryCalendar", entityId: ticket.id },
-  });
-  calendarButton.setAttribute("aria-haspopup", "dialog");
-  calendarButton.addEventListener("click", () => {
-    const selectedDate = getDateKey(getTicketExpiryDate(ticket, state.reservations, {
-      memberId: state.selectedMember.id,
-      petId: state.selectedPet.id,
-      ticketHistories: state.selectedPet.ticketHistories,
-    }));
+  if (!expiryInput || !startDate || ticket.unlimitedValidity) return;
+  expiryInput.disabled = false;
+  expiryInput.setAttribute("aria-haspopup", "dialog");
+  const openCalendar = () => {
     const dialog = createTicketExpiryCalendarDialog({
-      selectedDate, minDate: startDate, trigger: calendarButton,
-      onSelect: (expiresAt, errorContainer) => {
-        if (!save({ expiresAt }, errorContainer)) return false;
-        document.querySelector('[data-area="ticketDetailModal"] [data-action="openWebTicketExpiryCalendar"]')?.focus();
+      selectedDate: draft.expiresAt, minDate: startDate, trigger: expiryInput,
+      onSelect: (expiresAt) => {
+        draft.expiresAt = expiresAt;
+        if (saveButton.isConnected) renderDraft();
+        else rerender(state);
         return true;
       },
     });
     document.body.append(dialog);
+  };
+  expiryInput.addEventListener("click", openCalendar);
+  expiryInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (!event.repeat) openCalendar();
   });
-  expiryCell.classList.add("member-ticket-expiry-controls");
-  expiryCell.append(calendarButton);
 }
 
 function showTicketOperationError(container) {
@@ -1369,12 +1383,14 @@ function createTicketDetailModal(memberDetailState) {
   const title = ticketStatus === "지급 취소" ? "이용권 상태" : "이용권 사용 내역";
   const overlay = createModalOverlay({ className: "ticket-detail-modal-overlay", dataset: { area: "ticketDetailModal", state: "open" } });
   const modal = createElement("div", { className: "ticket-detail-modal" });
+  const body = createElement("div", { className: "ticket-detail-modal-body" });
+  modal.append(body);
   const header = createElement("header", { className: "ticket-detail-modal-header" });
   header.append(createElement("h2", { textContent: title }));
   const close = createElement("button", { className: "button button--icon", type: "button", textContent: "×", ariaLabel: `${title} 닫기` });
   close.addEventListener("click", () => closeTicketDetailModal(memberDetailState));
   header.append(close);
-  modal.append(header);
+  body.append(header);
 
   const info = createElement("section", { className: "ticket-detail-info" });
   info.append(createElement("h3", { textContent: "정보" }));
@@ -1388,24 +1404,39 @@ function createTicketDetailModal(memberDetailState) {
   [["지급일", ticketDateFacts.issuedAt], ["개시일", ticketDateFacts.startedAt], ["예약 가능 날짜", `개시일 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`]].forEach(([label, value]) => {
     facts.append(createElement("dt", { textContent: label }), createElement("dd", { textContent: value }));
   });
-  summary.append(facts); info.append(summary); modal.append(info);
+  summary.append(facts); info.append(summary); body.append(info);
   const settings = createElement("dl", { className: "ticket-detail-facts ticket-detail-settings" });
   const countCell = createElement("span", {
     className: "member-ticket-count-cell ticket-detail-reservable-count",
     childNodes: [createElement("strong", { textContent: formatTicketReservableCount(ticket) })],
     dataset: { state: getRawTicketReservableCount(ticket) <= 2 ? "warning" : "normal" },
   });
-  const expiryCell = createElement("span", { textContent: ticketDateFacts.expiresAt });
+  const ticketContext = {
+    memberId: memberDetailState.selectedMember?.id,
+    petId: memberDetailState.selectedPet?.id,
+    ticketHistories: memberDetailState.selectedPet?.ticketHistories || [],
+  };
+  const expiryDate = getDateKey(ticket.expiresAt || getTicketExpiryDate(ticket, memberDetailState.reservations, ticketContext));
+  const expiryInput = expiryDate ? createElement("input", {
+    className: "field__control",
+    type: "text",
+    value: formatTicketDate(expiryDate),
+    ariaLabel: "만료일",
+    dataset: { field: "webTicketExpiry", entityId: ticket.id },
+  }) : null;
+  if (expiryInput) {
+    expiryInput.readOnly = true;
+    expiryInput.disabled = true;
+  }
   settings.append(
     createElement("dt", { textContent: "예약 가능 횟수" }),
     createElement("dd", { childNodes: [countCell] }),
     createElement("dt", { textContent: "만료일" }),
-    createElement("dd", { childNodes: [expiryCell] }),
+    createElement("dd", {
+      childNodes: [expiryInput || createElement("span", { textContent: ticketDateFacts.expiresAt })],
+    }),
   );
-  if (ticketStatus !== "사용 전" && ticketStatus !== "지급 취소") {
-    addWebTicketHistoryControls(memberDetailState, modal, ticket, countCell, expiryCell);
-  }
-  modal.append(settings);
+  body.append(settings);
   if (ticketStatus === "지급 취소") {
     overlay.append(modal);
     return overlay;
@@ -1414,17 +1445,13 @@ function createTicketDetailModal(memberDetailState) {
   const usage = createElement("section", { className: "ticket-detail-usage" });
   const usageHeader = createElement("div", { className: "ticket-detail-usage-header" });
   usageHeader.append(createElement("h3", { textContent: "사용 내역" }));
-  const usageHistory = getTicketUsageHistory(ticket, memberDetailState.reservations, {
-    memberId: memberDetailState.selectedMember?.id,
-    petId: memberDetailState.selectedPet?.id,
-    ticketHistories: memberDetailState.selectedPet?.ticketHistories || [],
-  }).map((reservation) => ({
+  const usageHistory = getTicketUsageHistory(ticket, memberDetailState.reservations, ticketContext).map((reservation) => ({
     ...getTicketUsageItem(reservation),
     usageRound: getTicketUsageRound(reservation, ticket, memberDetailState.reservations, { includeTotal: false }),
   }));
   const usageItems = usageHistory.length ? usageHistory : ticket.usageHistory || [];
   const usageSummary = createElement("p", {
-    textContent: `예약 ${usageItems.filter((item) => item.status === "예약").length}회 · 이용 완료 ${getTicketReservedCount(ticket)}회 · 취소 ${usageItems.filter((item) => item.status === "취소").length}회`,
+    textContent: `예약 가능 횟수 ${formatTicketReservableCount(ticket)} · 예약 ${usageItems.filter((item) => item.status === "예약").length}회 · 이용 완료 ${getTicketReservedCount(ticket)}회 · 취소 ${usageItems.filter((item) => item.status === "취소").length}회`,
   });
   usageHeader.append(usageSummary);
   usage.append(usageHeader);
@@ -1439,7 +1466,22 @@ function createTicketDetailModal(memberDetailState) {
   });
   if (!usageItems.length) usage.append(createTicketHistoryPlaceholder("ticket-detail-usage-empty", "사용 내역이 없습니다."));
   else usage.append(usageTable);
-  modal.append(usage);
+  body.append(usage);
+
+  const saveButton = createElement("button", {
+    className: "button button--primary",
+    type: "button",
+    textContent: "수정",
+    dataset: { action: "saveWebTicketDetail" },
+  });
+  saveButton.disabled = true;
+  if (ticketStatus !== "사용 전") {
+    addWebTicketHistoryControls(memberDetailState, modal, ticket, { countCell, expiryInput, expiryDate, saveButton });
+  }
+  modal.append(createElement("footer", {
+    className: "ticket-detail-modal-footer modal-footer-actions",
+    childNodes: [saveButton],
+  }));
 
   overlay.append(modal);
   return overlay;
@@ -1518,6 +1560,7 @@ function closeTicketDetailModal(memberDetailState) {
   memberDetailState.isTicketDetailModalOpen = false;
   memberDetailState.isTicketCancelAlertOpen = false;
   memberDetailState.selectedTicketHistory = null;
+  memberDetailState.webTicketDetailDraft = null;
   rerender(memberDetailState);
 }
 
