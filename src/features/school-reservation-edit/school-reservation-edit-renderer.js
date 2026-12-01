@@ -1,44 +1,84 @@
-import { getSchoolHomeReservations } from "../../shared/storage/school-home-storage.js";
+import { getSchoolHomeCapacityClosedDates, getSchoolHomeReservations } from "../../shared/storage/school-home-storage.js";
 import { getStoredMembers } from "../../shared/storage/member-storage.js";
-import { createReservationInfo, formatReservationDate } from "../../shared/components/school-reservation-info.js";
+import { createReservationInfo, formatReservationDate, getReservationTicketDisplayName, EMPTY_RESERVATION_TICKET_LABEL } from "../../shared/components/school-reservation-info.js";
 import { createSchoolReservationTicketSheet } from "../../shared/components/school-reservation-ticket-sheet.js";
 import { createSchoolReservationCancelAlert } from "../../shared/components/school-reservation-cancel-alert.js";
 import { createAlertDialog, createConfirmAlert } from "../../shared/components/alert.js";
 import { cancelSchoolReservation } from "../../shared/services/school-reservation-cancellation-service.js";
-import { getTicketUsageRound, isReservationTicketAvailable, getTicketValidityLabel } from "../../shared/services/school-reservation-ticket-service.js";
+import { compareTicketsByNameAndIssue, getTicketUsageRound } from "../../shared/services/school-reservation-ticket-service.js";
 import { getReservationTicketOptions, NO_RESERVATION_TICKET_CHANGE_MESSAGE } from "../school-reservation-detail/school-reservation-detail-service.js";
 import { createElement } from "../../shared/utils/dom.js";
-import { getReservedDatesForEdit, getTicketChangePreview, getTicketReservableCount, getReservationEditSnapshot, saveReservationEdit } from "./school-reservation-edit-service.js";
+import { getReservedDatesForEdit, getTicketChangePreview, getReservationEditSnapshot, saveReservationEdit } from "./school-reservation-edit-service.js";
 import { createReservationDatePicker } from "./school-reservation-edit-datepicker.js";
 import { createToast, TOAST_AUTO_DISMISS_MS } from "../../shared/components/toast.js";
 
-export function renderSchoolReservationEdit(page, reservationId, { pendingDraft } = {}) {
-  const reservation = getSchoolHomeReservations().find((item) => item.id === reservationId);
+export function renderSchoolReservationEdit(page, reservationId, {
+  pendingDraft, reservations = getSchoolHomeReservations(), members = getStoredMembers(),
+} = {}) {
+  const reservation = reservations.find((item) => item.id === reservationId);
   if (!reservation || reservation.status === "취소") { window.location.replace("./index.html"); return; }
-  const member = getStoredMembers().find((item) => item.id === reservation.memberId);
+  const member = members.find((item) => item.id === reservation.memberId);
   const pet = member?.pets?.find((item) => item.id === reservation.petId);
   const draft = { ...reservation, ...pendingDraft };
-  const expectedSnapshot = getReservationEditSnapshot(reservationId);
+  const expectedSnapshot = getReservationEditSnapshot(reservationId, { reservations, members });
+  const disabledDates = getReservedDatesForEdit(reservation, reservations);
+  const closedDates = new Set(getSchoolHomeCapacityClosedDates());
+  const ticketOptions = getReservationTicketOptions(reservation, { reservations, member: member || null });
+  const availableTickets = [...ticketOptions.availableTickets].sort(compareTicketsByNameAndIssue);
   const saveButton = page.querySelector('[data-action="saveReservationEdit"]');
+  const memo = page.querySelector('[data-field="reservationMemo"]');
+  memo.value = draft.memo || "";
   const hasChanges = () => draft.date !== reservation.date
     || (draft.ticketHistoryId || "") !== (reservation.ticketHistoryId || "")
     || (draft.memo || "") !== (reservation.memo || "");
-  const updateSaveButton = () => { saveButton.disabled = !hasChanges(); };
+  const updateSaveButton = () => {
+    const memoExceedsLimit = draft.memo !== reservation.memo && memo.value.length > memo.maxLength;
+    memo.setAttribute("aria-invalid", String(memoExceedsLimit));
+    saveButton.disabled = memoExceedsLimit || !hasChanges();
+  };
   updateSaveButton();
   const detailUrl = `./school-reservation-detail.html?reservationId=${encodeURIComponent(reservation.id)}`;
+  const cancelSuccess = () => { window.location.href = "./index.html?toast=reservationCancelled"; };
+  const showFailure = (message, { title = "예약 수정 실패", onConfirm } = {}) => {
+    const alert = createConfirmAlert({
+      title, message, area: "reservationEditFailureAlert", modal: "reservationEditFailureAlert",
+      onConfirm: () => {
+        try {
+          onConfirm?.();
+        } catch (error) {
+          if (!error.isPrototypeOperationError) throw error;
+          return;
+        }
+        alert.remove();
+      },
+    });
+    document.body.append(alert);
+  };
   page.querySelector('[data-action="closeReservationEdit"]').addEventListener("click", () => { window.location.href = detailUrl; });
   page.querySelector('[data-action="cancelReservation"]').addEventListener("click", () => {
     document.body.append(createSchoolReservationCancelAlert({
       message: "예약을 취소하시겠습니까?\n취소 후에는 변경이 불가능합니다.",
       onConfirm: () => {
-        const result = cancelSchoolReservation(reservation);
-        if (result.reservation) window.location.href = "./index.html?toast=reservationCancelled";
+        try {
+          const current = getSchoolHomeReservations().find((item) => item.id === reservationId);
+          if (current?.status === "취소" || cancelSchoolReservation(current).reservation) {
+            cancelSuccess();
+            return;
+          }
+        } catch (error) {
+          if (!error.isPrototypeOperationError) throw error;
+        }
+        showFailure("예약을 취소하지 못했습니다. 다시 시도해 주세요.", {
+          title: "예약 취소 실패",
+          onConfirm: () => {
+            const current = getSchoolHomeReservations().find((item) => item.id === reservationId);
+            if (current?.status === "취소") cancelSuccess();
+          },
+        });
       },
     }));
   });
   page.querySelector('[data-area="reservationInfo"]').append(createReservationInfo(reservation, member, pet));
-  const memo = page.querySelector('[data-field="reservationMemo"]');
-  memo.value = draft.memo || "";
   memo.addEventListener("input", () => { draft.memo = memo.value; updateSaveButton(); });
   const dateLabel = page.querySelector('[data-field="reservationDateLabel"]');
   dateLabel.textContent = formatReservationDate(draft.date);
@@ -47,7 +87,8 @@ export function renderSchoolReservationEdit(page, reservationId, { pendingDraft 
     const picker = createReservationDatePicker({
       selectedDate: draft.date,
       originalDate: reservation.date,
-      getDisabledDates: () => getReservedDatesForEdit(reservation, getSchoolHomeReservations()),
+      closedDates,
+      getDisabledDates: () => disabledDates,
       onSelect: (date) => {
         draft.date = date;
         dateLabel.textContent = formatReservationDate(date);
@@ -58,53 +99,65 @@ export function renderSchoolReservationEdit(page, reservationId, { pendingDraft 
     page.append(picker);
     picker.querySelector('[data-action="previousMonth"]').focus();
   });
+  const refreshAfterConflict = () => {
+    const latestReservations = getSchoolHomeReservations();
+    const current = latestReservations.find((item) => item.id === reservationId);
+    if (!current || current.status === "취소") {
+      showFailure("이미 취소된 예약입니다.", { onConfirm: () => window.location.replace("./index.html") });
+      return;
+    }
+    const latestMembers = getStoredMembers();
+    const refreshedPage = page.cloneNode(true);
+    refreshedPage.querySelector('[data-area="reservationInfo"]').replaceChildren();
+    refreshedPage.querySelectorAll('[data-area="reservationDatePicker"], [data-area="reservationTicketSheet"], [data-role="toast"]').forEach((item) => item.remove());
+    page.replaceWith(refreshedPage);
+    renderSchoolReservationEdit(refreshedPage, reservationId, {
+      reservations: latestReservations,
+      members: latestMembers,
+      pendingDraft: draft.memo !== reservation.memo ? { memo: draft.memo } : undefined,
+    });
+  };
   saveButton.addEventListener("click", () => {
-    if (!hasChanges()) return;
-    const result = saveReservationEdit(reservation.id, draft, { expectedSnapshot });
+    if (saveButton.disabled) return;
+    let result;
+    try {
+      result = saveReservationEdit(reservation.id, draft, { expectedSnapshot });
+    } catch (error) {
+      if (!error.isPrototypeOperationError) throw error;
+      showFailure("알 수 없는 오류가 발생했습니다. 다시 시도해 주세요.");
+      return;
+    }
     if (result.conflict) {
-      const current = getSchoolHomeReservations().find((item) => item.id === reservationId);
-      if (!current || current.status === "취소") { window.location.replace("./index.html"); return; }
-      const nextDraft = { ...current };
-      if (draft.memo !== reservation.memo) nextDraft.memo = draft.memo;
-      if (draft.date !== reservation.date && !getReservedDatesForEdit(current, getSchoolHomeReservations()).has(draft.date)) nextDraft.date = draft.date;
-      const currentOptions = getReservationTicketOptions(current);
-      if (draft.ticketHistoryId !== reservation.ticketHistoryId) {
-        const selected = currentOptions.availableTickets.find((ticket) => ticket.id === draft.ticketHistoryId);
-        if (selected) Object.assign(nextDraft, { ticketHistoryId: selected.id, ticketId: selected.ticketId || selected.id, ticketName: selected.ticketName, isOverbooked: false });
-      }
-      const refreshedPage = page.cloneNode(true);
-      refreshedPage.querySelector('[data-area="reservationInfo"]').replaceChildren();
-      refreshedPage.querySelectorAll('[data-area="reservationDatePicker"], [data-area="reservationTicketSheet"], [data-role="toast"]').forEach((item) => item.remove());
-      page.replaceWith(refreshedPage);
-      renderSchoolReservationEdit(refreshedPage, reservationId, { pendingDraft: nextDraft });
-      const alert = createConfirmAlert({ title: "예약 수정 실패", message: "예약 또는 이용권에 변동이 있습니다.\n다시 시도해 주세요.", onConfirm: () => alert.remove() });
-      document.body.append(alert);
+      showFailure("예약 또는 이용권에 변동이 있습니다.\n다시 시도해 주세요.", { onConfirm: refreshAfterConflict });
       return;
     }
     if (result.message) {
-      const alert = createConfirmAlert({ message: result.message, onConfirm: () => alert.remove() });
-      document.body.append(alert);
+      showFailure(result.message, { onConfirm: refreshAfterConflict });
       return;
     }
-    if (!result.reservation) { window.location.replace("./index.html"); return; }
-    window.location.href = detailUrl;
+    if (!result.reservation) {
+      showFailure("이미 취소된 예약입니다.", { onConfirm: () => window.location.replace("./index.html") });
+      return;
+    }
+    const ticketChanged = (result.reservation.ticketHistoryId || "") !== (reservation.ticketHistoryId || "");
+    window.location.href = `${detailUrl}&toast=${ticketChanged ? "reservationTicketChanged" : "reservationUpdated"}`;
   });
   const ticketLabel = page.querySelector('[data-field="reservationTicketName"]');
   const ticketRound = page.querySelector('[data-field="reservationTicketRound"]');
   const updateTicket = () => {
-    ticketLabel.textContent = draft.isOverbooked ? "선택 안함" : draft.ticketName || "-";
-    const currentPet = getStoredMembers().find((item) => item.id === draft.memberId)?.pets?.find((item) => item.id === draft.petId);
-    const ticket = currentPet?.ticketHistories?.find((item) => item.id === draft.ticketHistoryId);
-    ticketRound.textContent = getTicketUsageRound(draft, ticket, getSchoolHomeReservations())
-      .replace(/^(\d+)\/(\d+)회차$/, "$1회차 / $2회차");
+    const ticket = ticketOptions.tickets.find((item) => item.id === draft.ticketHistoryId);
+    const ticketName = getReservationTicketDisplayName(draft, ticket, "");
+    ticketLabel.textContent = ticketName || EMPTY_RESERVATION_TICKET_LABEL;
+    ticketRound.hidden = !ticketName;
+    ticketRound.textContent = ticketName
+      ? getTicketUsageRound(draft, ticket, reservations).replace(/^(\d+)\/(\d+)회차$/, "$1회차 / $2회차")
+      : "";
     updateSaveButton();
   };
   updateTicket();
   const openTicketSheet = (event) => {
     const trigger = event.currentTarget;
-    const tickets = pet?.ticketHistories || [];
-    const options = getReservationTicketOptions(reservation);
-    if (!options.availableTickets.length) {
+    if (!availableTickets.length) {
       page.querySelector('[data-role="toast"]')?.remove();
       const toast = createToast(NO_RESERVATION_TICKET_CHANGE_MESSAGE);
       page.append(toast);
@@ -112,19 +165,14 @@ export function renderSchoolReservationEdit(page, reservationId, { pendingDraft 
       return;
     }
     const sheet = createSchoolReservationTicketSheet({
-      tickets: [options.currentTicket, ...options.availableTickets].filter(Boolean),
-      selectedId: draft.ticketHistoryId,
+      title: "이용권 변경",
+      tickets: availableTickets,
       getLabel: (ticket) => ticket.ticketName || "이용권",
-      getValidityLabel: (ticket) => getTicketValidityLabel(ticket, getSchoolHomeReservations(), {
-        memberId: reservation.memberId, petId: reservation.petId, ticketHistories: tickets,
-      }),
-      isDisabled: (ticket) => !isReservationTicketAvailable(ticket, getSchoolHomeReservations(), {
-        memberId: reservation.memberId, petId: reservation.petId, ticketHistories: tickets,
-      }),
+      getValidityLabel: ticketOptions.getValidityLabel,
+      confirmLabel: "변경",
       onClose: () => trigger.focus(),
       onSelect: (ticket) => {
-        if (ticket.id === draft.ticketHistoryId) { trigger.focus(); return; }
-        const changes = getTicketChangePreview(reservation, tickets, draft.ticketHistoryId, ticket.id);
+        const changes = getTicketChangePreview(reservation, ticketOptions.tickets, reservation.ticketHistoryId, ticket.id);
         const change = changes.find((item) => item.ticketHistoryId === ticket.id);
         const content = createElement("div", { className: "ticket-change-summary" });
         const count = createElement("p", { className: "ticket-change-summary__count" });
@@ -147,16 +195,18 @@ export function renderSchoolReservationEdit(page, reservationId, { pendingDraft 
           title: "이용권 횟수 변경",
           contentNode: content,
           actions: [
-            { label: "닫기", variant: "secondary", action: "cancelTicketChange", onClick: () => { alert.remove(); trigger.focus(); } },
+            { label: "닫기", variant: "secondary", action: "cancelTicketChange", onClick: () => alert.remove() },
             { label: "변경", action: "confirmTicketChange", onClick: () => {
               Object.assign(draft, { ticketHistoryId: ticket.id, ticketId: ticket.ticketId || ticket.id, ticketName: ticket.ticketName, isOverbooked: false });
               updateTicket();
               alert.remove();
+              sheet.remove();
               trigger.focus();
             } },
           ],
         });
         document.body.append(alert);
+        return false;
       },
     });
     page.append(sheet);

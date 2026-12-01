@@ -1,7 +1,6 @@
 import { createModalOverlay } from "../../shared/components/modal.js";
 import { ACTION_BUTTON_STATE } from "../../shared/constants/ui-state.js";
 import { createHeaderIconButton } from "../../shared/components/header-icon-button.js";
-import { createConfirmAlert } from "../../shared/components/alert.js";
 import { renderMemberTagChips } from "../../shared/components/member-tag-chips.js";
 import { initTagInput } from "../../shared/components/member-tag-input.js";
 import { createBusinessNavigation } from "../../shared/components/navigation.js";
@@ -18,18 +17,19 @@ import {
 import {
   getSchoolHomeReservations,
   updateSchoolHomeReservationTicketHistory,
+  withSchoolReservationWriteLock,
 } from "../../shared/storage/school-home-storage.js";
 import { getTicketList } from "../../shared/data/ticket-list.js";
-import { getActiveTicketReservableCount, getLatestUsedTicketId, getOverbookedReservationCount, getTicketExpiryDate, getTicketStartDate, getTicketStatus, getTicketUsageHistory, getTicketUsageItem } from "../../shared/services/ticket-status-service.js";
+import { getActiveTicketReservableCount, getDateKey, getOverbookedReservationCount, getTicketExpiryDate, getTicketStartDate, getTicketStatus, getTicketUsageHistory, getTicketUsageItem } from "../../shared/services/ticket-status-service.js";
 import { cancelTicketIssue, cancelTicketIssues } from "../../shared/services/ticket-cancellation-service.js";
-import { getTicketUsageRound } from "../../shared/services/school-reservation-ticket-service.js";
+import { compareTicketsByNameAndIssue, getTicketUsageRound } from "../../shared/services/school-reservation-ticket-service.js";
 import { createElement } from "../../shared/utils/dom.js";
 import { MAX_TICKET_ISSUE_QUANTITY, MAX_TICKET_RESERVABLE_COUNT } from "../../shared/constants/ticket-limits.js";
 import { formatText } from "../../shared/utils/format.js";
 import { formatMemberBirthDate, formatMemberGender, formatMemberWeight, getAgeOutputText, normalizeBirthDateParts } from "../../shared/utils/member-date.js";
 import { formatPhoneNumber } from "../../shared/utils/phone.js";
 import { createOwnerDetailDraft, createPetDetailDraft } from "./member-detail-draft.js";
-import { createTicketExpiryCalendar } from "./member-ticket-expiry-calendar.js";
+import { createTicketExpiryCalendar, createTicketExpiryCalendarDialog } from "./member-ticket-expiry-calendar.js";
 
 const DEFAULT_DOG_PROFILE_IMAGE = "../assets/defaultProfile_dog.svg";
 const CAMERA_ICON_PATH = "../assets/iconCamera.svg";
@@ -546,7 +546,7 @@ function createAppTicketSection(memberDetailState, member) {
   section.append(title);
   section.append(createTicketIssuePrimaryButton(memberDetailState, member));
 
-  const ticketHistories = getMemberTicketHistories(member);
+  const ticketHistories = getSortedTicketHistory(memberDetailState, member);
   if (ticketHistories.length === 0) {
     section.append(createTicketHistoryPlaceholder("card member-detail-app-ticket-placeholder"));
     return section;
@@ -556,7 +556,7 @@ function createAppTicketSection(memberDetailState, member) {
     className: "member-detail-app-ticket-list",
     dataset: { state: "list" },
   });
-  ticketHistories.forEach((ticketHistory) => {
+  ticketHistories.forEach(({ ticket: ticketHistory, status: ticketStatus }) => {
     const card = createElement("article", {
       className: "card member-detail-app-ticket-card",
       dataset: { entity: "ticket", entityId: ticketHistory.id || ticketHistory.ticketName },
@@ -565,7 +565,6 @@ function createAppTicketSection(memberDetailState, member) {
       window.location.href = createAppTicketUsageUrl(memberDetailState, ticketHistory);
     });
     const titleGroup = createElement("div", { className: "member-detail-app-ticket-card-title" });
-    const ticketStatus = getTicketStatusForState(memberDetailState, ticketHistory);
     titleGroup.append(createElement("span", {
       className: `member-ticket-status status-${getTicketStatusTone(ticketStatus)}`,
       textContent: getTicketStatusLabel(ticketStatus),
@@ -590,6 +589,7 @@ export function createAppTicketDetailScreen(memberDetailState, options = {}) {
   const { onBack, onChange, layout = "tabs" } = options;
   const member = getSelectedMemberView(memberDetailState);
   const ticket = memberDetailState.selectedTicketHistory || {};
+  const isCancelled = ticket.status === "지급 취소";
   const screen = createElement("section", {
     className: "member-ticket-detail-screen",
     dataset: { area: "appTicketDetailScreen", state: "open" },
@@ -610,7 +610,7 @@ export function createAppTicketDetailScreen(memberDetailState, options = {}) {
     memberDetailState.selectedTicketHistory = null;
     rerender(memberDetailState);
   });
-  header.append(backButton, createElement("h1", { textContent: "이용권 사용 내역" }), createElement("span", { className: "member-ticket-detail-screen-spacer" }));
+  header.append(backButton, createElement("h1", { textContent: isCancelled ? "이용권 상태" : "이용권 사용 내역" }), createElement("span", { className: "member-ticket-detail-screen-spacer" }));
   screen.append(header);
 
   let body;
@@ -618,7 +618,9 @@ export function createAppTicketDetailScreen(memberDetailState, options = {}) {
     body = document.querySelector('[data-template="memberTicketUsageContent"]').content.firstElementChild.cloneNode(true);
     body.querySelector('[data-area="ticketSummary"]').append(createAppTicketDetailNotice(memberDetailState, ticket), createAppTicketSummary(ticket));
     body.querySelector('[data-area="ticketStatus"]').append(createAppTicketStatusPanel(memberDetailState, ticket, onChange));
-    body.querySelector('[data-area="ticketUsage"]').append(createAppTicketUsagePanel(memberDetailState, member, ticket, { layout }));
+    const usage = body.querySelector('[data-area="ticketUsage"]');
+    if (isCancelled) usage.remove();
+    else usage.append(createAppTicketUsagePanel(memberDetailState, member, ticket, { layout }));
   } else {
     body = createElement("main", { className: "member-ticket-detail-screen-body" });
     const infoSection = createElement("section", { className: "member-ticket-detail-info-section" });
@@ -626,14 +628,16 @@ export function createAppTicketDetailScreen(memberDetailState, options = {}) {
     body.append(infoSection);
 
     const tabs = createElement("div", { className: "member-ticket-detail-tabs", role: "tablist" });
-    [["status", "이용권 상태"], ["usage", "사용 내역"]].forEach(([tabKey, label]) => {
+    const tabSpecs = isCancelled ? [["status", "이용권 상태"]] : [["status", "이용권 상태"], ["usage", "사용 내역"]];
+    const activeAppTab = isCancelled ? "status" : memberDetailState.appTicketDetailTab;
+    tabSpecs.forEach(([tabKey, label]) => {
       const tab = createElement("button", {
-        className: `member-ticket-detail-tab${memberDetailState.appTicketDetailTab === tabKey ? " is-selected" : ""}`,
+        className: `member-ticket-detail-tab${activeAppTab === tabKey ? " is-selected" : ""}`,
         type: "button",
         textContent: label,
       });
       tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(memberDetailState.appTicketDetailTab === tabKey));
+      tab.setAttribute("aria-selected", String(activeAppTab === tabKey));
       tab.addEventListener("click", () => {
         memberDetailState.appTicketDetailTab = tabKey;
         if (typeof onChange === "function") {
@@ -647,7 +651,7 @@ export function createAppTicketDetailScreen(memberDetailState, options = {}) {
     body.append(tabs);
 
     const tabBody = createElement("section", { className: "member-ticket-detail-tab-body" });
-    if (memberDetailState.appTicketDetailTab === "usage") {
+    if (activeAppTab === "usage") {
       tabBody.append(createAppTicketUsagePanel(memberDetailState, member, ticket));
     } else {
       tabBody.append(createAppTicketStatusPanel(memberDetailState, ticket, onChange));
@@ -660,9 +664,6 @@ export function createAppTicketDetailScreen(memberDetailState, options = {}) {
   }
   if (memberDetailState.isTicketCancelAlertOpen) {
     screen.append(createTicketCancelAlert(memberDetailState, onChange, undefined, { isApp: true }));
-  }
-  if (memberDetailState.isAppTicketStatusEditBlockedAlertOpen) {
-    screen.append(createAppTicketStatusEditBlockedAlert(memberDetailState, onChange));
   }
   return screen;
 }
@@ -686,6 +687,7 @@ function getTicketDetailNoticeTone(status, ticket) {
 
 function createAppTicketSummary(ticket) {
   const summary = createElement("section", { className: "member-ticket-detail-summary" });
+  summary.append(createElement("p", { textContent: "업체명" }));
   summary.append(createElement("strong", { textContent: ticket.ticketName || "이용권" }));
   summary.append(createElement("p", {
     textContent: `기본 정보 : ${ticket.totalCount ?? 0}회 / ${getTicketValidityText(ticket, { showExpiry: false })} / ${ticket.amount ? `${Number(ticket.amount).toLocaleString("ko-KR")}원` : "-"}`,
@@ -746,7 +748,7 @@ function createAppTicketStatusPanel(memberDetailState, ticket, onChange) {
     ["지급일", ticketDateFacts.issuedAt],
     ["개시일", ticketDateFacts.startedAt],
     ["만료일", ticketDateFacts.expiresAt],
-    ["예약 가능 날짜", `개시일 이후 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`],
+    ["예약 가능 날짜", `개시일 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`],
   ].forEach(([label, value]) => {
     const valueElement = createElement("dd", { textContent: value });
     if (label === "개시일" && ticketDateFacts.startedAt !== "-") {
@@ -759,34 +761,15 @@ function createAppTicketStatusPanel(memberDetailState, ticket, onChange) {
     facts.append(createElement("dt", { textContent: label }), valueElement);
   });
   panel.append(facts);
+  if (!ticket.id || ticketStatus === "지급 취소") return panel;
   const editButton = createElement("button", { className: "member-ticket-status-edit-button", type: "button", textContent: "수정" });
   editButton.addEventListener("click", () => {
-    if (hasOverbookedReservations(memberDetailState)) {
-      memberDetailState.isAppTicketStatusEditBlockedAlertOpen = true;
-      rerenderAppTicketDetail(memberDetailState, onChange);
-      return;
-    }
     memberDetailState.appTicketStatusDraft = createAppTicketStatusDraft(memberDetailState, ticket);
     memberDetailState.isAppTicketStatusEditSheetOpen = true;
     rerenderAppTicketDetail(memberDetailState, onChange);
   });
   panel.append(editButton);
   return panel;
-}
-
-function createAppTicketStatusEditBlockedAlert(memberDetailState, onChange) {
-  return createConfirmAlert({
-    className: "alert-dialog ticket-status-edit-blocked-alert",
-    area: "ticketStatusEditBlockedAlert",
-    modal: "ticketStatusEditBlockedAlert",
-    title: "수정 실패",
-    message: "초과 예약이 있는 경우\n이용권 변경이 불가능합니다.\n이용권 지급 후 다시 시도해 주세요.",
-    confirmLabel: "확인",
-    onConfirm: () => {
-      memberDetailState.isAppTicketStatusEditBlockedAlertOpen = false;
-      rerenderAppTicketDetail(memberDetailState, onChange);
-    },
-  });
 }
 
 function createAppTicketStatusEditSheet(memberDetailState, onChange) {
@@ -811,15 +794,17 @@ function createAppTicketStatusEditSheet(memberDetailState, onChange) {
   const countField = createElement("section", { className: "member-ticket-status-edit-field" });
   countField.append(createElement("h3", { textContent: "예약 가능 횟수" }));
   const countControl = createElement("div", { className: "member-ticket-status-edit-count" });
+  const ticketStatus = getTicketStatusForState(memberDetailState, ticket);
+  const canEditCount = ticketStatus !== "사용 전" && ticketStatus !== "지급 취소";
   const minusButton = createElement("button", { className: "button", type: "button", textContent: "−", ariaLabel: "예약 가능 횟수 줄이기" });
-  minusButton.disabled = draft.reservableCount <= 0;
+  minusButton.disabled = !canEditCount || draft.reservableCount <= 0;
   minusButton.addEventListener("click", () => {
     draft.reservableCount = Math.max(draft.reservableCount - 1, 0);
     rerenderAppTicketDetail(memberDetailState, onChange);
   });
   const countValue = createElement("output", { textContent: `${draft.reservableCount}회` });
   const plusButton = createElement("button", { className: "button", type: "button", textContent: "+", ariaLabel: "예약 가능 횟수 늘리기" });
-  plusButton.disabled = draft.reservableCount >= MAX_TICKET_RESERVABLE_COUNT;
+  plusButton.disabled = !canEditCount || draft.reservableCount >= MAX_TICKET_RESERVABLE_COUNT;
   plusButton.addEventListener("click", () => {
     draft.reservableCount = Math.min(draft.reservableCount + 1, MAX_TICKET_RESERVABLE_COUNT);
     rerenderAppTicketDetail(memberDetailState, onChange);
@@ -862,7 +847,7 @@ function createAppTicketStatusEditSheet(memberDetailState, onChange) {
   submitButton.disabled = !hasChanges;
   submitButton.addEventListener("click", () => {
     if (!hasChanges) return;
-    submitAppTicketStatusDraft(memberDetailState, draft, onChange);
+    submitAppTicketStatusDraft(memberDetailState, draft, onChange, overlay);
   });
   actions.append(submitButton);
   sheet.append(actions);
@@ -888,31 +873,35 @@ function hasAppTicketStatusDraftChanges(memberDetailState, ticket, draft) {
   return draft.reservableCount !== initialDraft.reservableCount || draft.expiresAt !== initialDraft.expiresAt;
 }
 
-function submitAppTicketStatusDraft(memberDetailState, draft, onChange) {
-  const result = updateTicketHistory({
-    memberId: memberDetailState.selectedMember?.id,
-    petId: memberDetailState.selectedPet?.id,
-    ticketHistoryId: draft.ticketHistoryId,
-    reservableCount: draft.reservableCount,
-    expiresAt: draft.expiresAt,
-  });
+function submitAppTicketStatusDraft(memberDetailState, draft, onChange, overlay) {
+  const ticket = memberDetailState.selectedTicketHistory;
+  let result;
+  try {
+    result = updateTicketHistory({
+      memberId: memberDetailState.selectedMember?.id,
+      petId: memberDetailState.selectedPet?.id,
+      ticketHistoryId: draft.ticketHistoryId,
+      reservableCount: draft.reservableCount,
+      expiresAt: draft.expiresAt,
+    }, {
+      allowOverbooking: true,
+      expectedValues: { reservableCount: getTicketReservableCount(ticket), expiresAt: ticket?.expiresAt || "" },
+    });
+  } catch (error) {
+    if (!error.isPrototypeOperationError) throw error;
+  }
+  if (!result?.didUpdate) {
+    showTicketOperationError(overlay);
+    return;
+  }
   memberDetailState.members = result.members;
+  memberDetailState.reservations = result.reservations;
   memberDetailState.selectedMember = result.members.find((member) => member.id === memberDetailState.selectedMember?.id) || null;
   memberDetailState.selectedPet = memberDetailState.selectedMember?.pets?.find((pet) => pet.id === memberDetailState.selectedPet?.id) || null;
   memberDetailState.selectedTicketHistory = memberDetailState.selectedPet?.ticketHistories?.find((ticket) => ticket.id === draft.ticketHistoryId) || null;
-  if (!result.didUpdate) {
-    if (!memberDetailState.selectedTicketHistory) {
-      const params = new URLSearchParams({ memberId: memberDetailState.selectedMember?.id || "", petId: memberDetailState.selectedPet?.id || "" });
-      window.location.href = memberDetailState.selectedMember ? `./member-detail.html?${params.toString()}` : "./member-home.html";
-      return;
-    }
-    memberDetailState.appTicketStatusDraft = createAppTicketStatusDraft(memberDetailState, memberDetailState.selectedTicketHistory);
-    rerenderAppTicketDetail(memberDetailState, onChange);
-    return;
-  }
   memberDetailState.isAppTicketStatusEditSheetOpen = false;
   memberDetailState.appTicketStatusDraft = null;
-  memberDetailState.toastMessage = "수정되었습니다.";
+  memberDetailState.toastMessage = "이용권 상태를 수정했습니다.";
   rerenderAppTicketDetail(memberDetailState, onChange);
 }
 
@@ -959,21 +948,8 @@ function createTicketIssuePrimaryButton(memberDetailState, member) {
     dataset: { action: "issueTicket", entityId: formatText(member.id) },
   });
   button.addEventListener("click", () => {
-    const tickets = getTicketList("school");
-    const latestUsedTicketId = getLatestUsedTicketId(memberDetailState.reservations, {
-      memberId: member.memberId,
-      petId: member.petId,
-      ticketHistories: member.ticketHistories,
-    });
-    const latestUsedTicket = tickets.find((ticket) => ticket.id === latestUsedTicketId);
-    const overbookedReservationCount = getOverbookedReservationCount(memberDetailState.reservations, {
-      memberId: member.memberId,
-      petId: member.petId,
-    });
-    memberDetailState.ticketIssueSelectedId = latestUsedTicketId;
-    memberDetailState.ticketIssueQuantity = latestUsedTicket
-      ? Math.min(MAX_TICKET_ISSUE_QUANTITY, Math.max(Math.ceil(overbookedReservationCount / Math.max(Number(latestUsedTicket.quantity) || 0, 1)), 1))
-      : 1;
+    memberDetailState.ticketIssueSelectedId = "";
+    memberDetailState.ticketIssueQuantity = 1;
     memberDetailState.isTicketIssueBottomSheetOpen = true;
     rerender(memberDetailState);
   });
@@ -1201,11 +1177,22 @@ function appendInlineMemberTags(parent, tags) {
   parent.append(chipList);
 }
 
+const TICKET_HISTORY_STATUS_ORDER = { "사용 중": 0, "사용 전": 1, "횟수 소진": 2, "만료": 2, "지급 취소": 3 };
+
+function getSortedTicketHistory(memberDetailState, member) {
+  return [...getMemberTicketHistories(member), ...(member.cancelledTicketHistories || [])]
+    .map((ticket) => ({ ticket, status: getTicketStatusForState(memberDetailState, ticket) }))
+    .sort((left, right) => TICKET_HISTORY_STATUS_ORDER[left.status] - TICKET_HISTORY_STATUS_ORDER[right.status]
+      || compareTicketsByNameAndIssue(left.ticket, right.ticket));
+}
+
 function createWebTicketHistorySection(memberDetailState, member) {
   const section = createElement("section", { className: "member-ticket-history-section", dataset: { area: "ticketHistory" } });
-  const histories = [...getMemberTicketHistories(member), ...(member.cancelledTicketHistories || [])];
-  const selectableTickets = histories.filter((ticket) => canCancelTicketIssue(memberDetailState, ticket));
-  const selectedIds = new Set((memberDetailState.selectedTicketHistoryIds || []).filter((id) => selectableTickets.some((ticket) => ticket.id === id)));
+  const histories = getSortedTicketHistory(memberDetailState, member);
+  const selectableIds = new Set(histories
+    .filter(({ ticket }) => canCancelTicketIssue(memberDetailState, ticket))
+    .map(({ ticket }) => ticket.id));
+  const selectedIds = new Set((memberDetailState.selectedTicketHistoryIds || []).filter((id) => selectableIds.has(id)));
   memberDetailState.selectedTicketHistoryIds = [...selectedIds];
   const heading = createElement("header", { className: "member-ticket-history-heading" });
   const cancelButton = createElement("button", {
@@ -1225,20 +1212,19 @@ function createWebTicketHistorySection(memberDetailState, member) {
   const selectAll = createElement("input", {
     type: "checkbox", ariaLabel: "취소 가능한 이용권 전체 선택", dataset: { field: "selectAllTicketHistories" },
   });
-  selectionHeader.append(selectAll);
+  if (selectableIds.size) selectionHeader.append(selectAll);
   table.append(selectionHeader);
   const checkboxes = new Map();
   const updateSelection = () => {
     memberDetailState.selectedTicketHistoryIds = [...selectedIds];
     cancelButton.disabled = selectedIds.size === 0;
-    selectAll.disabled = selectableTickets.length === 0;
-    selectAll.checked = selectableTickets.length > 0 && selectedIds.size === selectableTickets.length;
-    selectAll.indeterminate = selectedIds.size > 0 && selectedIds.size < selectableTickets.length;
+    selectAll.checked = selectableIds.size > 0 && selectedIds.size === selectableIds.size;
+    selectAll.indeterminate = selectedIds.size > 0 && selectedIds.size < selectableIds.size;
     checkboxes.forEach((checkbox, id) => { checkbox.checked = selectedIds.has(id); });
   };
   selectAll.addEventListener("change", () => {
     selectedIds.clear();
-    if (selectAll.checked) selectableTickets.forEach((ticket) => selectedIds.add(ticket.id));
+    if (selectAll.checked) selectableIds.forEach((id) => selectedIds.add(id));
     updateSelection();
   });
   ["이용권 상태", "이용권", "예약 가능", "유효기간 / 만료일", "금액", "내역"].forEach((label) => {
@@ -1249,23 +1235,23 @@ function createWebTicketHistorySection(memberDetailState, member) {
     section.append(createTicketHistoryPlaceholder());
     return section;
   }
-  histories.forEach((ticket) => {
+  histories.forEach(({ ticket, status: ticketStatus }) => {
     const selectionCell = createElement("span");
-    const checkbox = createElement("input", {
-      type: "checkbox", ariaLabel: `${ticket.ticketName || "이용권"} 지급 취소 선택`,
-      dataset: { field: "ticketHistorySelection", entityId: ticket.id },
-    });
-    checkbox.disabled = !selectableTickets.some((item) => item.id === ticket.id);
-    checkbox.checked = selectedIds.has(ticket.id);
-    checkbox.addEventListener("change", () => {
-      if (checkbox.checked) selectedIds.add(ticket.id);
-      else selectedIds.delete(ticket.id);
-      updateSelection();
-    });
-    checkboxes.set(ticket.id, checkbox);
-    selectionCell.append(checkbox);
+    if (selectableIds.has(ticket.id)) {
+      const checkbox = createElement("input", {
+        type: "checkbox", ariaLabel: `${ticket.ticketName || "이용권"} 지급 취소 선택`,
+        dataset: { field: "ticketHistorySelection", entityId: ticket.id },
+      });
+      checkbox.checked = selectedIds.has(ticket.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) selectedIds.add(ticket.id);
+        else selectedIds.delete(ticket.id);
+        updateSelection();
+      });
+      checkboxes.set(ticket.id, checkbox);
+      selectionCell.append(checkbox);
+    }
     table.append(selectionCell);
-    const ticketStatus = getTicketStatusForState(memberDetailState, ticket);
     const ticketDateFacts = getTicketDateFacts(memberDetailState, ticket);
     table.append(createElement("span", { className: `member-ticket-status status-${getTicketStatusTone(ticketStatus)}`, textContent: getTicketStatusLabel(ticketStatus) }));
     table.append(createElement("span", { textContent: ticket.ticketName || "이용권" }));
@@ -1273,8 +1259,11 @@ function createWebTicketHistorySection(memberDetailState, member) {
       className: `member-ticket-count-cell${getRawTicketReservableCount(ticket) < 0 ? " is-error" : ""}`,
     });
     count.append(createElement("strong", { textContent: formatTicketReservableCount(ticket) }));
-    table.append(count);
-    table.append(createElement("span", { textContent: ticketDateFacts.expiresAt }));
+    const expiry = createElement("span", { textContent: ticketDateFacts.expiresAt });
+    if (ticketStatus !== "사용 전" && ticketStatus !== "지급 취소") {
+      addWebTicketHistoryControls(memberDetailState, section, ticket, count, expiry);
+    }
+    table.append(count, expiry);
     table.append(createElement("span", { textContent: ticket.amount ? `${Number(ticket.amount).toLocaleString("ko-KR")}원` : "-" }));
     const historyButton = createElement("button", {
       className: "button button--icon member-ticket-history-arrow",
@@ -1294,13 +1283,94 @@ function createWebTicketHistorySection(memberDetailState, member) {
   return section;
 }
 
+function addWebTicketHistoryControls(state, section, ticket, countCell, expiryCell) {
+  const initial = { reservableCount: getTicketReservableCount(ticket), expiresAt: ticket.expiresAt || "" };
+  const save = ({ reservableCount = initial.reservableCount, expiresAt }, errorContainer = section) => {
+    const memberId = state.selectedMember.id;
+    const petId = state.selectedPet.id;
+    let result;
+    try {
+      result = updateTicketHistory({
+        memberId, petId, ticketHistoryId: ticket.id, reservableCount, expiresAt,
+      }, { allowOverbooking: true, expectedValues: initial });
+    } catch (error) {
+      if (!error.isPrototypeOperationError) throw error;
+    }
+    if (!result?.didUpdate) {
+      showTicketOperationError(errorContainer);
+      return false;
+    }
+    state.members = result.members;
+    state.reservations = result.reservations;
+    state.selectedMember = result.members.find((member) => member.id === memberId);
+    state.selectedPet = state.selectedMember.pets.find((pet) => pet.id === petId);
+    state.toastMessage = "저장되었습니다.";
+    rerender(state);
+    return true;
+  };
+
+  const minus = createElement("button", {
+    className: "member-ticket-count-button", type: "button", textContent: "−", ariaLabel: "예약 가능 횟수 줄이기",
+    dataset: { action: "decreaseWebTicketCount", entityId: ticket.id },
+  });
+  const plus = createElement("button", {
+    className: "member-ticket-count-button", type: "button", textContent: "+", ariaLabel: "예약 가능 횟수 늘리기",
+    dataset: { action: "increaseWebTicketCount", entityId: ticket.id },
+  });
+  minus.disabled = initial.reservableCount <= 0;
+  plus.disabled = initial.reservableCount >= MAX_TICKET_RESERVABLE_COUNT;
+  for (const [button, delta] of [[minus, -1], [plus, 1]]) {
+    button.addEventListener("click", () => {
+      if (button.disabled || !save({ reservableCount: initial.reservableCount + delta })) return;
+      const rowCount = document.querySelector(`[data-action="${button.dataset.action}"][data-entity-id="${CSS.escape(ticket.id)}"]`);
+      (rowCount?.disabled ? rowCount.parentElement.querySelector("button:not(:disabled)") : rowCount)?.focus();
+    });
+  }
+  countCell.prepend(minus);
+  countCell.append(plus);
+
+  const startDate = getDateKey(ticket.startedAt);
+  if (!startDate || ticket.unlimitedValidity) return;
+  const calendarButton = createElement("button", {
+    className: "button button--secondary", type: "button", textContent: "달력",
+    ariaLabel: "만료일 달력 열기",
+    dataset: { action: "openWebTicketExpiryCalendar", entityId: ticket.id },
+  });
+  calendarButton.setAttribute("aria-haspopup", "dialog");
+  calendarButton.addEventListener("click", () => {
+    const selectedDate = getDateKey(getTicketExpiryDate(ticket, state.reservations, {
+      memberId: state.selectedMember.id,
+      petId: state.selectedPet.id,
+      ticketHistories: state.selectedPet.ticketHistories,
+    }));
+    const dialog = createTicketExpiryCalendarDialog({
+      selectedDate, minDate: startDate, trigger: calendarButton,
+      onSelect: (expiresAt, errorContainer) => save({ expiresAt }, errorContainer),
+    });
+    document.body.append(dialog);
+  });
+  expiryCell.classList.add("member-ticket-expiry-controls");
+  expiryCell.prepend(calendarButton);
+}
+
+function showTicketOperationError(container) {
+  container.querySelector('[data-area="ticketOperationError"]')?.remove();
+  const toast = createToast("알 수 없는 오류가 발생했습니다. 다시 시도해 주세요.");
+  toast.dataset.area = "ticketOperationError";
+  toast.setAttribute("role", "status");
+  container.append(toast);
+  window.setTimeout(() => toast.remove(), TOAST_AUTO_DISMISS_MS);
+}
+
 function createTicketDetailModal(memberDetailState) {
   const ticket = memberDetailState.selectedTicketHistory || {};
+  const ticketStatus = getTicketStatusForState(memberDetailState, ticket);
+  const title = ticketStatus === "지급 취소" ? "이용권 상태" : "이용권 사용 내역";
   const overlay = createModalOverlay({ className: "ticket-detail-modal-overlay", dataset: { area: "ticketDetailModal", state: "open" } });
   const modal = createElement("div", { className: "ticket-detail-modal" });
   const header = createElement("header", { className: "ticket-detail-modal-header" });
-  header.append(createElement("h2", { textContent: "이용권 사용 내역" }));
-  const close = createElement("button", { className: "button button--icon", type: "button", textContent: "×", ariaLabel: "이용권 사용 내역 닫기" });
+  header.append(createElement("h2", { textContent: title }));
+  const close = createElement("button", { className: "button button--icon", type: "button", textContent: "×", ariaLabel: `${title} 닫기` });
   close.addEventListener("click", () => closeTicketDetailModal(memberDetailState));
   header.append(close);
   modal.append(header);
@@ -1311,14 +1381,17 @@ function createTicketDetailModal(memberDetailState) {
   const summaryText = createElement("div");
   summaryText.append(createElement("strong", { textContent: ticket.ticketName || "이용권" }));
   summaryText.append(createElement("p", { textContent: `(${ticket.totalCount ?? 0}회 / ${getTicketValidityText(ticket, { showExpiry: false })} / ${ticket.amount ? `${Number(ticket.amount).toLocaleString("ko-KR")}원` : "-"})` }));
-  const ticketStatus = getTicketStatusForState(memberDetailState, ticket);
   const ticketDateFacts = getTicketDateFacts(memberDetailState, ticket);
   summary.append(summaryText, createElement("span", { className: `ticket-detail-status status-${getTicketStatusTone(ticketStatus)}`, textContent: getTicketStatusLabel(ticketStatus) }));
   const facts = createElement("dl", { className: "ticket-detail-facts" });
-  [["지급일", ticketDateFacts.issuedAt], ["개시일", ticketDateFacts.startedAt], ["만료일", ticketDateFacts.expiresAt], ["예약 가능 날짜", `개시일 이후 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`]].forEach(([label, value]) => {
+  [["지급일", ticketDateFacts.issuedAt], ["개시일", ticketDateFacts.startedAt], ["만료일", formatTicketDate(ticket.expiresAt)], ["예약 가능 날짜", `개시일 ~ ${getReservationDateRuleLabel(ticket.reservationDateRule)}`]].forEach(([label, value]) => {
     facts.append(createElement("dt", { textContent: label }), createElement("dd", { textContent: value }));
   });
   summary.append(facts); info.append(summary); modal.append(info);
+  if (ticketStatus === "지급 취소") {
+    overlay.append(modal);
+    return overlay;
+  }
 
   const usage = createElement("section", { className: "ticket-detail-usage" });
   const usageHeader = createElement("div", { className: "ticket-detail-usage-header" });
@@ -1337,7 +1410,7 @@ function createTicketDetailModal(memberDetailState) {
     className: "ticket-detail-reservable-count",
     textContent: `예약 가능 ${formatTicketReservableCount(ticket)}`,
     dataset: { state: getRawTicketReservableCount(ticket) <= 2 ? "warning" : "normal" },
-  }), ` · 예약 ${usageItems.filter((item) => item.status === "예약").length}건 · 이용 완료 ${getTicketReservedCount(ticket)}회 · 취소 ${usageItems.filter((item) => item.status === "취소").length}건`);
+  }), ` · 예약 ${usageItems.filter((item) => item.status === "예약").length}회 · 이용 완료 ${getTicketReservedCount(ticket)}회 · 취소 ${usageItems.filter((item) => item.status === "취소").length}회`);
   usageHeader.append(usageSummary);
   usage.append(usageHeader);
   const usageTable = createElement("div", { className: "ticket-detail-usage-table" });
@@ -1376,14 +1449,29 @@ function createTicketCancelAlert(memberDetailState, onChange, ticketHistoryIds, 
     rerenderAppTicketDetail(memberDetailState, onChange);
   });
   const confirmButton = createElement("button", { className: "button button--danger", type: "button", textContent: "지급 취소" });
-  confirmButton.addEventListener("click", () => {
+  confirmButton.addEventListener("click", async () => {
+    if (confirmButton.disabled) return;
+    confirmButton.disabled = true;
+    closeButton.disabled = true;
     const context = {
       memberId: memberDetailState.selectedMember?.id,
       petId: memberDetailState.selectedPet?.id,
     };
-    const result = ticketHistoryIds
-      ? cancelTicketIssues({ ...context, ticketHistoryIds })
-      : cancelTicketIssue({ ...context, ticketHistoryId: ticket.id });
+    let result;
+    try {
+      result = await withSchoolReservationWriteLock(() => ticketHistoryIds
+        ? cancelTicketIssues({ ...context, ticketHistoryIds })
+        : cancelTicketIssue({ ...context, ticketHistoryId: ticket.id }));
+    } catch (error) {
+      if (!error.isPrototypeOperationError) throw error;
+    } finally {
+      confirmButton.disabled = false;
+      closeButton.disabled = false;
+    }
+    if (!result?.ok) {
+      showTicketOperationError(overlay);
+      return;
+    }
     memberDetailState.members = result.members;
     memberDetailState.reservations = result.reservations;
     memberDetailState.selectedMember = result.members.find((member) => member.id === memberDetailState.selectedMember?.id) || memberDetailState.selectedMember;
@@ -1568,13 +1656,6 @@ function getReservationDateRuleLabel(rule) {
 function canCancelTicketIssue(memberDetailState, ticket) {
   const status = getTicketStatusLabel(getTicketStatusForState(memberDetailState, ticket));
   return status === "사용 전" || status === "사용 중";
-}
-
-function hasOverbookedReservations(memberDetailState) {
-  return getOverbookedReservationCount(memberDetailState.reservations, {
-    memberId: memberDetailState.selectedMember?.id,
-    petId: memberDetailState.selectedPet?.id,
-  }) > 0;
 }
 
 function getTicketStatusLabel(status) {

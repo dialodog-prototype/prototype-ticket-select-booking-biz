@@ -1,4 +1,18 @@
-import { getDateKey, getLatestUsedTicketHistoryId, getTicketExpiryDate, getTicketStartDate, getValidDays } from "./ticket-status-service.js";
+import { getDateKey, getLatestUsedTicketHistoryId, getTicketExpiryDate, getValidDays } from "./ticket-status-service.js";
+
+export function compareTicketsByNameAndIssue(left, right) {
+  return String(left.ticketName || left.name || "").localeCompare(String(right.ticketName || right.name || ""), "ko")
+    || getTicketIssuedTime(left) - getTicketIssuedTime(right);
+}
+
+function getTicketIssuedTime(ticket) {
+  const issuedTime = Date.parse(ticket.issuedAt || "");
+  return Number.isFinite(issuedTime) ? issuedTime : Number.MAX_SAFE_INTEGER;
+}
+
+function getReservationTicketExpiryKey(ticket, reservations, context) {
+  return getDateKey(ticket.expiresAt || getTicketExpiryDate(ticket, reservations, context));
+}
 
 export function compareTicketsByExpiry(left, right, reservations, context) {
   const leftExpiry = getTicketExpiryDate(left, reservations, context)?.getTime() ?? Number.MAX_SAFE_INTEGER;
@@ -13,11 +27,9 @@ export function getTicketReservableCount(ticket) {
 
 export function getTicketValidityLabel(ticket, reservations = [], context = {}, today = new Date()) {
   if (ticket?.unlimitedValidity) return "무제한";
-  const expiry = getTicketExpiryDate(ticket, reservations, context);
-  if (expiry && !Number.isNaN(expiry.getTime())) {
-    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    const expiryStart = new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate());
-    const days = Math.max(Math.ceil((expiryStart - todayStart) / (24 * 60 * 60 * 1000)), 0);
+  const expiryKey = ticket && getReservationTicketExpiryKey(ticket, reservations, context);
+  if (expiryKey) {
+    const days = Math.max((Date.parse(expiryKey) - Date.parse(getDateKey(today))) / 86_400_000, 0);
     return `${days}일 남음`;
   }
   if (ticket?.validity && ticket?.unit) return `${ticket.validity}${ticket.unit}`;
@@ -58,17 +70,11 @@ export function getDefaultReservationTicket(pet, reservations = [], memberId = "
 }
 
 function getReservationTicketPriority(ticket, reservations, context) {
-  const issuedTime = Date.parse(ticket.issuedAt || ticket.createdAt || "");
-  const issuedPriority = Number.isFinite(issuedTime) ? issuedTime : Number.MAX_SAFE_INTEGER;
-  if (ticket.unlimitedValidity) return [3, 0, issuedPriority];
-
-  const startDate = getTicketStartDate(ticket, reservations, context);
-  const expiry = getTicketExpiryDate(ticket, reservations, context);
-  if (startDate && expiry) return [0, expiry.getTime(), issuedPriority];
-
+  const expiryKey = ticket.unlimitedValidity ? "" : getReservationTicketExpiryKey(ticket, reservations, context);
+  const expiryPriority = expiryKey ? Date.parse(expiryKey) : Number.MAX_SAFE_INTEGER;
   const validDays = Number(ticket.validDays) || getValidDays(ticket);
-  if (!startDate && validDays > 0) return [1, validDays, issuedPriority];
-  return [2, 0, issuedPriority];
+  const validityType = ticket.unlimitedValidity ? 2 : validDays > 0 ? 0 : 1;
+  return [expiryPriority, validityType, validityType === 0 ? validDays : 0, getTicketIssuedTime(ticket)];
 }
 
 export function getTicketUsageRound(reservation, ticketHistory, reservations, { includeTotal = true } = {}) {

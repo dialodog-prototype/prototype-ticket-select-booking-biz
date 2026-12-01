@@ -3,6 +3,7 @@ import { createConfirmAlert } from "../../shared/components/alert.js";
 import { getTicketChangePreview, getTicketReservableCount } from "../school-reservation-edit/school-reservation-edit-service.js";
 import { getReservationTicketChangeSnapshot, getReservationTicketOptions, saveReservationTicketChange } from "./school-reservation-detail-service.js";
 import { getSchoolHomeReservations } from "../../shared/storage/school-home-storage.js";
+import { compareTicketsByNameAndIssue } from "../../shared/services/school-reservation-ticket-service.js";
 import { createElement } from "../../shared/utils/dom.js";
 
 export function openReservationTicketEdit(page, reservation, trigger, onSave) {
@@ -40,16 +41,14 @@ export function openReservationTicketEdit(page, reservation, trigger, onSave) {
     const list = overlay.querySelector('[data-area="availableTickets"]');
     list.replaceChildren();
     rows.clear();
-    options.availableTickets.forEach((ticket) => {
+    [...options.availableTickets].sort(compareTicketsByNameAndIssue).forEach((ticket) => {
       const row = document.querySelector('[data-template="reservationTicketRow"]').content.firstElementChild.cloneNode(true);
       row.dataset.entityId = ticket.id;
       row.dataset.action = "selectReservationTicket";
       row.setAttribute("aria-label", `${ticket.ticketName} 선택`);
       row.querySelector('[data-field="ticketName"]').textContent = ticket.ticketName;
-      row.querySelector('[data-field="ticketRemaining"]').textContent = `잔여 : ${ticket.remainingCount ?? 0}회`;
-      const expiry = options.getExpiryText(ticket);
-      const validity = ticket.validity && ticket.unit ? `${ticket.validity}${ticket.unit}` : ticket.validDays ? `${ticket.validDays}일` : "-";
-      row.querySelector('[data-field="ticketExpiry"]').textContent = `유효기간 : ${expiry === "-" ? validity : expiry}`;
+      row.querySelector('[data-field="ticketRemaining"]').textContent = `예약 가능 : ${getTicketReservableCount(ticket)}회`;
+      row.querySelector('[data-field="ticketExpiry"]').textContent = `유효기간 : ${options.getValidityLabel(ticket)}`;
       row.addEventListener("click", () => { selectedId = ticket.id; updatePreview(); });
       rows.set(ticket.id, { row, ticket });
       list.append(row);
@@ -57,20 +56,31 @@ export function openReservationTicketEdit(page, reservation, trigger, onSave) {
     overlay.querySelector('[data-field="ticketEmpty"]').hidden = options.availableTickets.length > 0;
     updatePreview();
   };
-  const showFailure = () => {
-    const current = getSchoolHomeReservations().find((item) => item.id === reservation.id);
-    if (!current || current.status === "취소") { close(); window.location.replace("./index.html"); return; }
-    reservation = current;
-    options = getReservationTicketOptions(reservation);
-    expectedSnapshot = getReservationTicketChangeSnapshot(reservation.id);
-    if (!options.availableTickets.some((ticket) => ticket.id === selectedId)) selectedId = "";
-    renderOptions();
+  const showFailure = (message = "예약 또는 이용권에 변동이 있습니다.\n다시 시도해 주세요.") => {
     const alert = createConfirmAlert({
       title: "예약 실패",
-      message: "예약 또는 이용권에 변동이 있습니다.\n다시 시도해 주세요.",
+      message,
       area: "reservationTicketConflictAlert",
       modal: "reservationTicketConflictAlert",
       onConfirm: () => {
+        try {
+          const current = getSchoolHomeReservations().find((item) => item.id === reservation.id);
+          if (!current || current.status === "취소") {
+            alert.remove();
+            close();
+            window.location.replace("./index.html");
+            return;
+          }
+          const latestOptions = getReservationTicketOptions(current);
+          expectedSnapshot = getReservationTicketChangeSnapshot(current.id);
+          reservation = current;
+          options = latestOptions;
+        } catch (error) {
+          if (!error.isPrototypeOperationError) throw error;
+          return;
+        }
+        if (!options.availableTickets.some((ticket) => ticket.id === selectedId)) selectedId = "";
+        renderOptions();
         alert.remove();
       },
     });
@@ -80,7 +90,14 @@ export function openReservationTicketEdit(page, reservation, trigger, onSave) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (saveButton.disabled) return;
-    const result = saveReservationTicketChange(reservation.id, selectedId, { expectedSnapshot });
+    let result;
+    try {
+      result = saveReservationTicketChange(reservation.id, selectedId, { expectedSnapshot });
+    } catch (error) {
+      if (!error.isPrototypeOperationError) throw error;
+      showFailure("저장 결과를 확인한 뒤 다시 시도해 주세요.");
+      return;
+    }
     if (result.conflict || result.message || !result.reservation) { showFailure(); return; }
     close();
     onSave();

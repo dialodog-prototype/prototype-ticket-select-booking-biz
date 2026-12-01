@@ -32,6 +32,7 @@ function isDepletedBeforeExpiry(depletedAtKey, expiresAtKey) {
 }
 
 export function getTicketUsageHistory(ticket, reservations = [], { memberId = "", petId = "", ticketHistories = [] } = {}) {
+  if (ticket?.status === "지급 취소") return [];
   const relevantReservations = (reservations || []).filter((reservation) => {
     return reservation?.memberId === memberId && reservation?.petId === petId;
   });
@@ -146,15 +147,6 @@ function normalizeStartDatePolicy(policy) {
 
 function getReservationCreatedTime(reservation) {
   return reservation?.createdAt || reservation?.reservedAt || reservation?.date || "";
-}
-
-export function getLatestUsedTicketId(reservations = [], { memberId = "", petId = "", ticketHistories = [] } = {}) {
-  const ticketHistoryById = new Map((ticketHistories || []).map((ticket) => [ticket.id, ticket]));
-  const latestReservation = getLatestTicketReservation(reservations, { memberId, petId });
-
-  if (!latestReservation) return "";
-  const ticketHistory = ticketHistoryById.get(latestReservation.ticketHistoryId);
-  return ticketHistory?.ticketId || latestReservation.ticketId || "";
 }
 
 export function getLatestUsedTicketHistoryId(reservations = [], { memberId = "", petId = "" } = {}) {

@@ -11,11 +11,15 @@
   text-align: center;
 }
 
-.reservation-datepicker__header {
-  display: grid;
+.reservation-datepicker--sheet .app-bottom-sheet__header {
   grid-template-columns: 56px minmax(0, 1fr) 56px;
-  align-items: center;
   gap: var(--space-2);
+  margin-bottom: 10px;
+}
+
+.reservation-datepicker--sheet .app-bottom-sheet__title {
+  color: var(--color-text);
+  font-size: 18px;
 }
 
 .reservation-datepicker__week {
@@ -27,6 +31,10 @@
   min-height: 40px;
   border: 0;
   background: transparent;
+}
+
+.reservation-datepicker__day-note {
+  display: block;
 }
 
 .reservation-datepicker__date[data-state="selected"] {

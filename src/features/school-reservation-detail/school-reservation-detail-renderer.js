@@ -1,5 +1,5 @@
 import { getTicketUsageRound } from "../../shared/services/school-reservation-ticket-service.js";
-import { createReservationInfo, formatReservationDate } from "../../shared/components/school-reservation-info.js";
+import { createReservationInfo, formatReservationDate, getReservationTicketDisplayName } from "../../shared/components/school-reservation-info.js";
 import { getSchoolHomeReservations } from "../../shared/storage/school-home-storage.js";
 import { getStoredMembers } from "../../shared/storage/member-storage.js";
 import { createSchoolReservationCancelAlert } from "../../shared/components/school-reservation-cancel-alert.js";
@@ -17,7 +17,7 @@ export function renderSchoolReservationDetail(rootElement, reservationId, toastM
   if (!reservation || reservation.status === "취소") { window.location.replace("./index.html"); return; }
   rootElement.innerHTML = "";
   if (!isAppViewport()) {
-    rootElement.append(createWebReservationDetail(reservation));
+    rootElement.append(createWebReservationDetail(reservation, toastMessage));
     return;
   }
   rootElement.append(createDetailPage(reservation, () => { window.location.href = `./school-reservation-edit.html?reservationId=${encodeURIComponent(reservation.id)}`; }, () => {
@@ -87,11 +87,8 @@ function createDetailPage(reservation, onEdit, onCancel, toastMessage) {
 function createReservationUsage(reservation, pet) {
   const section = document.querySelector('[data-template="appReservationUsage"]').content.firstElementChild.cloneNode(true);
   const ticketHistory = pet?.ticketHistories?.find((ticket) => ticket.id === reservation?.ticketHistoryId);
-  const ticketName = reservation?.isOverbooked
-    ? "선택 안함"
-    : reservation?.ticketName || ticketHistory?.ticketName || "-";
   section.querySelector('[data-field="reservationDate"]').textContent = formatReservationDate(reservation?.date);
-  section.querySelector('[data-field="ticketName"]').textContent = ticketName;
+  section.querySelector('[data-field="ticketName"]').textContent = getReservationTicketDisplayName(reservation, ticketHistory, "-");
   section.querySelector('[data-field="ticketRound"]').textContent = getTicketUsageRound(reservation, ticketHistory, getSchoolHomeReservations())
     .replace(/^(\d+)\/(\d+)회차$/, "$1회차 / $2회차");
   return section;

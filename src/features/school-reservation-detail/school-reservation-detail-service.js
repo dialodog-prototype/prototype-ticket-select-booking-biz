@@ -1,7 +1,6 @@
 import { getSchoolHomeReservations, saveSchoolHomeReservation } from "../../shared/storage/school-home-storage.js";
 import { getStoredMembers } from "../../shared/storage/member-storage.js";
-import { getDateKey, getTicketExpiryDate } from "../../shared/services/ticket-status-service.js";
-import { isReservationTicketAvailable } from "../../shared/services/school-reservation-ticket-service.js";
+import { getTicketValidityLabel, isReservationTicketAvailable } from "../../shared/services/school-reservation-ticket-service.js";
 import { getReservationEditSnapshot, saveReservationEdit } from "../school-reservation-edit/school-reservation-edit-service.js";
 
 export const NO_RESERVATION_TICKET_CHANGE_MESSAGE = "사용 가능한 이용권이 없습니다.";
@@ -12,9 +11,10 @@ export function saveReservationMemo(reservationId, memo) {
   return saveSchoolHomeReservation({ ...reservation, memo });
 }
 
-export function getReservationTicketOptions(reservation) {
-  const reservations = getSchoolHomeReservations();
-  const member = getStoredMembers().find((item) => item.id === reservation.memberId);
+export function getReservationTicketOptions(reservation, {
+  reservations = getSchoolHomeReservations(),
+  member = getStoredMembers().find((item) => item.id === reservation.memberId),
+} = {}) {
   const pet = member?.pets?.find((item) => item.id === reservation.petId);
   const tickets = pet?.ticketHistories || [];
   const context = { memberId: reservation.memberId, petId: reservation.petId, ticketHistories: tickets };
@@ -24,7 +24,7 @@ export function getReservationTicketOptions(reservation) {
     currentTicket: tickets.find((ticket) => ticket.id === reservation.ticketHistoryId),
     availableTickets,
     tickets,
-    getExpiryText: (ticket) => ticket?.unlimitedValidity ? "무제한" : ticket ? getDateKey(getTicketExpiryDate(ticket, reservations, context)) || "-" : "-",
+    getValidityLabel: (ticket) => getTicketValidityLabel(ticket, reservations, context),
   };
 }
 
