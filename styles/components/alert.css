@@ -29,16 +29,6 @@
   font-size: 18px;
 }
 
-.alert-dialog-header {
-  display: grid;
-  grid-template-columns: 40px 1fr 40px;
-  align-items: center;
-}
-
-.alert-dialog-header > .alert-dialog-title {
-  grid-column: 2;
-}
-
 .alert-dialog-message {
   margin: 0;
   color: var(--color-text);
